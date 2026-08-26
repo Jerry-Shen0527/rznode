@@ -135,6 +135,16 @@ void Node::serialize(nlohmann::json& value)
         auto& input_socket_json = node["inputs"];
         auto& output_socket_json = node["outputs"];
 
+        // A node with zero inputs/outputs must serialize an EMPTY OBJECT
+        // (the lists are keyed by index strings below), not the implicit
+        // null — Node::deserialize (and anything else reading the graph
+        // json) iterates these lists, and a null list aborts the first
+        // tick of a fresh stage with
+        // json.exception.type_error.302 "type must be number, but is null"
+        // (brush_wb_init_state has no inputs; write_usd has no outputs).
+        input_socket_json = nlohmann::json::object();
+        output_socket_json = nlohmann::json::object();
+
         for (int i = 0; i < inputs.size(); ++i) {
             input_socket_json[std::to_string(i)] = inputs[i]->ID.Get();
         }
@@ -624,16 +634,27 @@ void Node::refresh_node()
 
 void Node::deserialize(const nlohmann::json& node_json)
 {
-    for (auto&& input_id : node_json["inputs"]) {
-        assert(tree_->find_pin(input_id.get<unsigned>()));
-        register_socket_to_node(
-            tree_->find_pin(input_id.get<unsigned>()), PinKind::Input);
+    // Old graphs may carry null socket lists (the serializer emitted null
+    // for empty before the fix above) — treat null as empty instead of
+    // throwing json.exception.type_error.302 on iteration.
+    if (!node_json.contains("inputs") || node_json["inputs"].is_null()) {
+        // no inputs to register
+    } else {
+        for (auto&& input_id : node_json["inputs"]) {
+            assert(tree_->find_pin(input_id.get<unsigned>()));
+            register_socket_to_node(
+                tree_->find_pin(input_id.get<unsigned>()), PinKind::Input);
+        }
     }
 
-    for (auto&& output_id : node_json["outputs"]) {
-        assert(tree_->find_pin(output_id.get<unsigned>()));
-        register_socket_to_node(
-            tree_->find_pin(output_id.get<unsigned>()), PinKind::Output);
+    if (!node_json.contains("outputs") || node_json["outputs"].is_null()) {
+        // no outputs to register
+    } else {
+        for (auto&& output_id : node_json["outputs"]) {
+            assert(tree_->find_pin(output_id.get<unsigned>()));
+            register_socket_to_node(
+                tree_->find_pin(output_id.get<unsigned>()), PinKind::Output);
+        }
     }
 
     for (auto&& group : socket_groups) {
