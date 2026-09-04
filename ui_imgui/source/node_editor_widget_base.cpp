@@ -36,6 +36,15 @@ NodeEditorWidgetBase::NodeEditorWidgetBase(const NodeWidgetSettings& desc)
     NodeEditorWidgetBase::initialize();
 }
 
+NodeEditorWidgetBase::~NodeEditorWidgetBase()
+{
+    if (m_Editor) {
+        ed::SetCurrentEditor(m_Editor);
+        ed::DestroyEditor(m_Editor);
+        m_Editor = nullptr;
+    }
+}
+
 bool NodeEditorWidgetBase::Begin()
 {
     auto res = IWidget::Begin();

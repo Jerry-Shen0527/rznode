@@ -33,7 +33,6 @@ class NodeWidget : public NodeEditorWidgetBase {
    public:
     explicit NodeWidget(const NodeWidgetSettings& desc);
 
-    ~NodeWidget() override;
     std::vector<Node*> create_node_menu(bool cursor);
 
    protected:

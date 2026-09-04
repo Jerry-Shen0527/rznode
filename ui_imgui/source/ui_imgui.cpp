@@ -20,6 +20,7 @@
 #include "glm/vec3.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "nodes/core/io/json.hpp"
 #include "nodes/core/node_link.hpp"
 #include "nodes/core/node_tree.hpp"
 #include "nodes/core/socket.hpp"
@@ -100,10 +101,9 @@ void NodeWidget::initialize()
                              size_t size,
                              ax::NodeEditor::SaveReasonFlags reason,
                              void* userPointer) -> bool {
-        if (static_cast<bool>(
-                reason & (NodeEditor::SaveReasonFlags::Navigation))) {
-            return true;
-        }
+        // No Navigation early-out: pan/zoom is exactly what must persist.
+        // The editor only saves when no gesture is in progress, so this is
+        // one write per navigation gesture, not per frame.
         auto ptr = static_cast<NodeWidget*>(userPointer);
         auto storage = ptr->storage_.get();
 
@@ -124,18 +124,26 @@ void NodeWidget::initialize()
         std::string data = storage->load();
         if (!data.empty()) {
             ptr->tree_->deserialize(data);
+
+            // Drop view.visible_rect before handing the blob to the editor:
+            // with it present, EditorContext::LoadSettings re-fits the view
+            // to whatever canvas size exists on the first frame after
+            // restart (degenerate while the dock layout settles), clamping
+            // the zoom to an extreme. Verbatim view.scroll/zoom restores
+            // exactly what was saved.
+            nlohmann::json merged = nlohmann::json::parse(data, nullptr, false);
+            if (!merged.is_discarded() && merged.is_object() &&
+                merged.contains("view") && merged["view"].is_object() &&
+                merged["view"].contains("visible_rect")) {
+                merged["view"].erase("visible_rect");
+                data = merged.dump();
+            }
         }
 
         return data;
     };
 
     m_Editor = ed::CreateEditor(&config);
-}
-
-NodeWidget::~NodeWidget()
-{
-    ed::SetCurrentEditor(m_Editor);
-    ed::DestroyEditor(m_Editor);
 }
 
 std::vector<Node*> NodeWidget::create_node_menu(bool cursor)

@@ -25,6 +25,8 @@ using ax::Widgets::IconType;
 class NODES_UI_IMGUI_API NodeEditorWidgetBase : public IWidget {
    public:
     NodeEditorWidgetBase(const NodeWidgetSettings& desc);
+    ~NodeEditorWidgetBase() override;
+
     bool borderless() override
     {
         return true;
