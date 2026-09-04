@@ -17,40 +17,26 @@ bool NodeSocket::is_placeholder() const
            std::string(ui_name).empty();
 }
 
-// Hack...
-#define PXR_NAMESPACE "pxrInternal_v0_26_3__pxrReserved__"
-
+// Vector-socket type matching by name suffix. The pxr internal namespace
+// embeds the USD version (e.g. pxrInternal_v0_26_8__pxrReserved__), so an
+// exact match against a hardcoded namespace breaks on every SDK bump —
+// match on the type-name suffix instead, which is version-stable.
 static bool is_vec2(const SocketType& type)
 {
-    if (type.info().name() == "class " PXR_NAMESPACE "::GfVec2f") {
-        return true;
-    }
-    if (type.info().name() == "struct glm::vec<2,float,0>") {
-        return true;
-    }
-    return false;
+    const std::string_view name = type.info().name();
+    return name.ends_with("::GfVec2f") || name.ends_with("glm::vec<2,float,0>");
 }
 
 static bool is_vec3(const SocketType& type)
 {
-    if (type.info().name() == "class " PXR_NAMESPACE "::GfVec3f") {
-        return true;
-    }
-    if (type.info().name() == "struct glm::vec<3,float,0>") {
-        return true;
-    }
-    return false;
+    const std::string_view name = type.info().name();
+    return name.ends_with("::GfVec3f") || name.ends_with("glm::vec<3,float,0>");
 }
 
 static bool is_vec4(const SocketType& type)
 {
-    if (type.info().name() == "class " PXR_NAMESPACE "::GfVec4f") {
-        return true;
-    }
-    if (type.info().name() == "struct glm::vec<4,float,0>") {
-        return true;
-    }
-    return false;
+    const std::string_view name = type.info().name();
+    return name.ends_with("::GfVec4f") || name.ends_with("glm::vec<4,float,0>");
 }
 
 void NodeSocket::Serialize(nlohmann::json& value)
@@ -97,6 +83,12 @@ void NodeSocket::Serialize(nlohmann::json& value)
                 socket["value"] = { default_value_typed<Vec3f&>()[0],
                                     default_value_typed<Vec3f&>()[1],
                                     default_value_typed<Vec3f&>()[2] };
+                break;
+            case entt::type_hash<Vec4f>().value():
+                socket["value"] = { default_value_typed<Vec4f&>()[0],
+                                    default_value_typed<Vec4f&>()[1],
+                                    default_value_typed<Vec4f&>()[2],
+                                    default_value_typed<Vec4f&>()[3] };
                 break;
 
             default:
@@ -173,6 +165,7 @@ void NodeSocket::DeserializeValue(const nlohmann::json& value)
                         value["value"][1],
                         value["value"][2],
                         value["value"][3]);
+                    break;
 
                 default:
                     if (is_vec2(type_info)) {
