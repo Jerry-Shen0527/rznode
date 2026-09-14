@@ -527,40 +527,67 @@ bool NodeWidget::draw_socket_controllers(NodeSocket* input)
         input->ui_name,
         (unsigned int)input->ID.Get());
 
+    // A declaration may omit default_val/min/max (e.g. optional inputs whose
+    // default is computed in node code, or object sockets). dataField then
+    // holds empty meta_anys, and casting an empty entt::meta_any dereferences
+    // null in release builds (NDEBUG disables the ENTT_ASSERT). Such sockets
+    // fall back to a plain label instead of an edit widget.
+    auto& socket_value = input->dataField.value;
+    auto& socket_min = input->dataField.min;
+    auto& socket_max = input->dataField.max;
+    auto draw_plain_label = [&]() {
+        ImGui::TextUnformatted(input->ui_name);
+        ImGui::Spring(0);
+    };
+
     bool changed = false;
     switch (input->type_info.id()) {
-        default:
-            ImGui::TextUnformatted(input->ui_name);
-            ImGui::Spring(0);
-            break;
+        default: draw_plain_label(); break;
         case entt::type_hash<int>().value():
+            if (!socket_value || !socket_min || !socket_max) {
+                draw_plain_label();
+                break;
+            }
             changed |= ImGui::SliderInt(
                 widget_id,
-                &input->dataField.value.cast<int&>(),
-                input->dataField.min.cast<int>(),
-                input->dataField.max.cast<int>());
+                &socket_value.cast<int&>(),
+                socket_min.cast<int>(),
+                socket_max.cast<int>());
             break;
 
         case entt::type_hash<float>().value():
+            if (!socket_value || !socket_min || !socket_max) {
+                draw_plain_label();
+                break;
+            }
             changed |= ImGui::SliderFloat(
                 widget_id,
-                &input->dataField.value.cast<float&>(),
-                input->dataField.min.cast<float>(),
-                input->dataField.max.cast<float>());
+                &socket_value.cast<float&>(),
+                socket_min.cast<float>(),
+                socket_max.cast<float>());
             break;
 
         case entt::type_hash<std::string>().value():
-            input->dataField.value.cast<std::string&>().resize(255);
+            if (!socket_value) {
+                draw_plain_label();
+                break;
+            }
+            socket_value.cast<std::string&>().resize(255);
             changed |= ImGui::InputText(
-                widget_id,
-                input->dataField.value.cast<std::string&>().data(),
-                255);
+                widget_id, socket_value.cast<std::string&>().data(), 255);
             break;
         case entt::type_hash<bool>().value():
-            changed |= ImGui::Checkbox(
-                widget_id, &input->dataField.value.cast<bool&>());
+            if (!socket_value) {
+                draw_plain_label();
+                break;
+            }
+            changed |= ImGui::Checkbox(widget_id, &socket_value.cast<bool&>());
             break;
         case entt::type_hash<pxr::GfVec2f>().value(): {
+            if (!socket_value || !socket_min || !socket_max) {
+                draw_plain_label();
+                break;
+            }
             auto& vec = input->dataField.value.cast<pxr::GfVec2f&>();
             auto min_vec = input->dataField.min.cast<pxr::GfVec2f>();
             auto max_vec = input->dataField.max.cast<pxr::GfVec2f>();
@@ -578,6 +605,10 @@ bool NodeWidget::draw_socket_controllers(NodeSocket* input)
             break;
         }
         case entt::type_hash<pxr::GfVec3f>().value(): {
+            if (!socket_value || !socket_min || !socket_max) {
+                draw_plain_label();
+                break;
+            }
             auto& vec = input->dataField.value.cast<pxr::GfVec3f&>();
             auto min_vec = input->dataField.min.cast<pxr::GfVec3f>();
             auto max_vec = input->dataField.max.cast<pxr::GfVec3f>();
@@ -598,6 +629,10 @@ bool NodeWidget::draw_socket_controllers(NodeSocket* input)
             break;
         }
         case entt::type_hash<glm::vec2>().value(): {
+            if (!socket_value || !socket_min || !socket_max) {
+                draw_plain_label();
+                break;
+            }
             auto& vec = input->dataField.value.cast<glm::vec2&>();
             auto min_vec = input->dataField.min.cast<glm::vec2>();
             auto max_vec = input->dataField.max.cast<glm::vec2>();
@@ -615,6 +650,10 @@ bool NodeWidget::draw_socket_controllers(NodeSocket* input)
             break;
         }
         case entt::type_hash<glm::vec3>().value(): {
+            if (!socket_value || !socket_min || !socket_max) {
+                draw_plain_label();
+                break;
+            }
             auto& vec = input->dataField.value.cast<glm::vec3&>();
             auto min_vec = input->dataField.min.cast<glm::vec3>();
             auto max_vec = input->dataField.max.cast<glm::vec3>();
