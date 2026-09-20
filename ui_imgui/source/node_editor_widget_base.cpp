@@ -65,7 +65,7 @@ bool NodeEditorWidgetBase::BuildUI()
         auto cursorTopLeft = ImGui::GetCursorScreenPos();
 
         util::BlueprintNodeBuilder builder(
-            m_HeaderBackground.Get(),
+            reinterpret_cast<ImTextureID>(m_HeaderBackground.Get()),
             m_HeaderBackground->getDesc().width,
             m_HeaderBackground->getDesc().height);
 

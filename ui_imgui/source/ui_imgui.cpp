@@ -484,7 +484,7 @@ void NodeWidget::ShowLeftPane(float paneWidth)
         ImGui::Text("Link (%p)", selectedLinks[i].AsPointer());
     ImGui::Unindent();
 
-    if (ImGui::IsKeyPressed(ImGui::GetKeyIndex(ImGuiKey_Z)))
+    if (ImGui::IsKeyPressed(ImGuiKey_Z))
         for (auto& link : tree_->links)
             ed::Flow(link->ID);
 
