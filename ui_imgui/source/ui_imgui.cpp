@@ -26,6 +26,7 @@
 #include "nodes/core/socket.hpp"
 #include "nodes/system/node_system.hpp"
 #include "nodes/ui/imgui.hpp"
+#include "spdlog/spdlog.h"
 #include "stb_image.h"
 #include "ui_imgui.hpp"
 
@@ -123,6 +124,18 @@ void NodeWidget::initialize()
 
         std::string data = storage->load();
         if (!data.empty()) {
+            // Stage cleanup / schema drift can leave a malformed blob in the
+            // prim custom data. NodeTree::deserialize parses with exceptions
+            // enabled, and a parse_error escaping through the imgui frame
+            // terminates the process — recover to an empty tree instead.
+            nlohmann::json parsed = nlohmann::json::parse(data, nullptr, false);
+            if (parsed.is_discarded() || !parsed.is_object()) {
+                spdlog::warn(
+                    "Stored node-tree JSON for editor '{}' is malformed — "
+                    "starting with an empty tree",
+                    ptr->GetWindowUniqueName());
+                return std::string();
+            }
             ptr->tree_->deserialize(data);
 
             // Drop view.visible_rect before handing the blob to the editor:
@@ -131,9 +144,8 @@ void NodeWidget::initialize()
             // restart (degenerate while the dock layout settles), clamping
             // the zoom to an extreme. Verbatim view.scroll/zoom restores
             // exactly what was saved.
-            nlohmann::json merged = nlohmann::json::parse(data, nullptr, false);
-            if (!merged.is_discarded() && merged.is_object() &&
-                merged.contains("view") && merged["view"].is_object() &&
+            nlohmann::json& merged = parsed;
+            if (merged.contains("view") && merged["view"].is_object() &&
                 merged["view"].contains("visible_rect")) {
                 merged["view"].erase("visible_rect");
                 data = merged.dump();

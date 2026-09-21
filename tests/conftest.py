@@ -18,8 +18,15 @@ import os
 tests_dir = os.path.dirname(os.path.abspath(__file__))
 rznode_dir = os.path.abspath(os.path.join(tests_dir, ".."))
 python_dir = os.path.join(rznode_dir, "python")
-binary_dir = os.path.join(tests_dir, "..", "..", "..", "..", "Binaries", "Release")
-binary_dir = os.path.abspath(binary_dir)
+# RZ_BUILD_TYPE lets this suite run against Binaries/Debug (native debugging
+# with PDBs); fall back to Release when that build type isn't built. Mirrors
+# source/tests/conftest.py.
+project_root = os.path.abspath(os.path.join(tests_dir, "..", "..", ".."))
+_build_type = os.environ.get("RZ_BUILD_TYPE", "Release")
+binary_dir = os.path.abspath(os.path.join(project_root, "Binaries", _build_type))
+if not os.path.isdir(binary_dir):
+    binary_dir = os.path.abspath(
+        os.path.join(project_root, "Binaries", "Release"))
 
 # All test outputs (generated .py/.json codegen products) must live under
 # Binaries/Release/test_output/rznode/. Binaries/ is gitignored at the repo

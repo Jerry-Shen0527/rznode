@@ -194,6 +194,14 @@ bool NodeEditorWidgetBase::BuildUI()
                         if (tree_->can_create_link(startPin, endPin)) {
                             showLabel(
                                 "+ Create Link", ImColor(32, 45, 32, 180));
+                            // imgui >= 1.92: the label was drawn inside the
+                            // node-editor suspended flow, so the trailing
+                            // TextUnformatted did not clear the IsSetPos flag
+                            // from the SetCursorPos calls above; submit one
+                            // real item so the boundary check sees a clean
+                            // item state (avoids the end-of-frame
+                            // "extend window/parent boundaries" error).
+                            ImGui::Dummy(ImVec2(0.0f, 0.0f));
                             if (ed::AcceptNewItem(
                                     ImColor(128, 255, 128), 4.0f)) {
                                 tree_->add_link(startPinId, endPinId);
@@ -224,8 +232,10 @@ bool NodeEditorWidgetBase::BuildUI()
                 SocketID pinId = 0;
                 if (ed::QueryNewNode(&pinId)) {
                     newLinkPin = tree_->find_pin(pinId);
-                    if (newLinkPin)
+                    if (newLinkPin) {
                         showLabel("+ Create Node", ImColor(32, 45, 32, 180));
+                        ImGui::Dummy(ImVec2(0.0f, 0.0f));  // see +Create Link
+                    }
 
                     if (ed::AcceptNewItem()) {
                         createNewNode = true;
@@ -396,6 +406,13 @@ bool NodeEditorWidgetBase::BuildUI()
 
     ImGui::PopStyleVar();
     ed::Resume();
+
+    // imgui >= 1.92: context-menu / create-item actions reposition the
+    // window cursor onto the mouse (SetUserContext) without submitting an
+    // item. When the click lands past the content extent, IsSetPos stays
+    // set with cursor beyond CursorMaxPos and the end-of-frame boundary
+    // check asserts. Submit a zero-size item to clear the flag.
+    ImGui::Dummy(ImVec2(0.0f, 0.0f));
 
     ed::End();
 
