@@ -20,8 +20,10 @@ rznode_dir = os.path.abspath(os.path.join(tests_dir, ".."))
 python_dir = os.path.join(rznode_dir, "python")
 # RZ_BUILD_TYPE lets this suite run against Binaries/Debug (native debugging
 # with PDBs); fall back to Release when that build type isn't built. Mirrors
-# source/tests/conftest.py.
-project_root = os.path.abspath(os.path.join(tests_dir, "..", "..", ".."))
+# source/tests/conftest.py. NOTE: tests_dir is source/Core/rznode/tests, so
+# the repo root is FOUR levels up — three created a bogus source/Binaries/.
+project_root = os.path.abspath(
+    os.path.join(tests_dir, "..", "..", "..", ".."))
 _build_type = os.environ.get("RZ_BUILD_TYPE", "Release")
 binary_dir = os.path.abspath(os.path.join(project_root, "Binaries", _build_type))
 if not os.path.isdir(binary_dir):

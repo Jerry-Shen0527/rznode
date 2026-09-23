@@ -5,6 +5,7 @@
 
 #include "entt/meta/meta.hpp"
 #include "nodes/core/node_exec.hpp"
+#include "nodes/core/node_profiler.hpp"
 #include "nodes/core/node_tree.hpp"
 
 RUZINO_NAMESPACE_OPEN_SCOPE
@@ -88,6 +89,10 @@ class NODES_CORE_API EagerNodeTreeExecutor : public NodeTreeExecutor {
     // Dirty tracking
     std::set<Node*> dirty_nodes;
     std::map<Node*, bool> node_dirty_cache;  // Cache dirty state per node
+
+    // Per-node timing (RZ_NODE_PROFILE=1); emits [RZ_GEOM_PROFILE] JSON
+    // lines from execute_tree(). Disabled unless the env var is set.
+    NodeTimingProfiler node_profiler;
 
     // Storage related
     virtual void refresh_storage();

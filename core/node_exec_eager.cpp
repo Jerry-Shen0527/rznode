@@ -1,6 +1,7 @@
 #include "nodes/core/node_exec_eager.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <set>
 
 #include "entt/core/any.hpp"
@@ -10,6 +11,25 @@
 #include "spdlog/spdlog.h"
 
 RUZINO_NAMESPACE_OPEN_SCOPE
+
+namespace {
+
+using profiler_clock = std::chrono::steady_clock;
+
+inline double elapsed_ms(
+    profiler_clock::time_point start,
+    profiler_clock::time_point end)
+{
+    return std::chrono::duration<double, std::milli>(end - start).count();
+}
+
+inline std::string node_display_name(Node* node)
+{
+    return node->ui_name.empty() ? std::string(node->typeinfo->id_name)
+                                 : std::string(node->ui_name);
+}
+
+}  // namespace
 
 void EagerNodeTreeExecutor::mark_node_dirty(Node* node)
 {
@@ -743,6 +763,12 @@ void EagerNodeTreeExecutor::prepare_tree(NodeTree* tree, Node* required_node)
 
 void EagerNodeTreeExecutor::execute_tree(NodeTree* tree)
 {
+    // Per-node timing (RZ_NODE_PROFILE=1): emits one [RZ_GEOM_PROFILE] JSON
+    // line per pass. CPU-only attribution — GPU/CUDA work submitted by a node
+    // is not drained per node here (the render executor does that via
+    // EventQuery; see node_exec_eager_render.cpp).
+    node_profiler.begin_frame();
+
     for (int i = 0; i < nodes_to_execute_count; ++i) {
         auto node = nodes_to_execute[i];
 
@@ -780,11 +806,15 @@ void EagerNodeTreeExecutor::execute_tree(NodeTree* tree)
             if (all_cached && total_inputs > 0 && total_outputs > 0) {
                 // Node is clean and cached, forward cached outputs
                 forward_output_to_input(node);
+                if (node_profiler.enabled) {
+                    node_profiler.record(node_display_name(node), 0.0, true);
+                }
                 continue;
             }
         }
 
         // Execute node
+        const auto cpu_start = profiler_clock::now();
         auto result = execute_node(tree, node);
         if (result) {
             forward_output_to_input(node);
@@ -816,9 +846,24 @@ void EagerNodeTreeExecutor::execute_tree(NodeTree* tree)
                 }
             }
         }
+
+        if (node_profiler.enabled) {
+            node_profiler.record(
+                node_display_name(node),
+                elapsed_ms(cpu_start, profiler_clock::now()),
+                false);
+        }
     }
 
+    const auto storage_start = profiler_clock::now();
     try_storage();
+    if (node_profiler.enabled) {
+        node_profiler.record(
+            "__post_storage__",
+            elapsed_ms(storage_start, profiler_clock::now()),
+            false);
+        node_profiler.end_frame();
+    }
 
     // Save all current states back to persistent cache for next execution
     // IMPORTANT: Copy, not move! We need the values to remain accessible for
