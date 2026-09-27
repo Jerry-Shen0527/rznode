@@ -2,6 +2,7 @@
 
 #include "entt/core/type_info.hpp"
 #include "entt/meta/meta.hpp"
+#include "nodes/ui/imgui.hpp"
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include <imgui_internal.h>
 
@@ -41,6 +42,10 @@ NodeEditorWidgetBase::~NodeEditorWidgetBase()
     if (m_Editor) {
         ed::SetCurrentEditor(m_Editor);
         ed::DestroyEditor(m_Editor);
+        // DestroyEditor does not clear the current-editor pointer — leave it
+        // dangling and every later ed:: call in this module would read freed
+        // memory (observed with GetCurrentZoom returning garbage).
+        ed::SetCurrentEditor(nullptr);
         m_Editor = nullptr;
     }
 }
@@ -92,9 +97,9 @@ bool NodeEditorWidgetBase::BuildUI()
                 }
                 builder.Header(color);
                 ImGui::Spring(0);
-                ImGui::TextUnformatted(node->ui_name.c_str());
+                CanvasTextUnformatted(node->ui_name.c_str());
                 if (!node->execution_failed.empty()) {
-                    ImGui::TextUnformatted(
+                    CanvasTextUnformatted(
                         (": " + node->execution_failed).c_str());
                 }
                 ImGui::Spring(1);
@@ -117,7 +122,7 @@ bool NodeEditorWidgetBase::BuildUI()
                 ImGui::Spring(0);
 
                 if (tree_->is_pin_linked(input)) {
-                    ImGui::TextUnformatted(input->ui_name);
+                    CanvasTextUnformatted(input->ui_name);
                     ImGui::Spring(0);
                 }
                 else {
@@ -147,7 +152,7 @@ bool NodeEditorWidgetBase::BuildUI()
                 builder.Output(output->ID);
 
                 ImGui::Spring(0);
-                ImGui::TextUnformatted(output->ui_name);
+                CanvasTextUnformatted(output->ui_name);
                 ImGui::Spring(0);
                 DrawPinIcon(
                     *output, tree_->is_pin_linked(output), (int)(alpha * 255));
@@ -157,6 +162,12 @@ bool NodeEditorWidgetBase::BuildUI()
             }
 
             builder.End();
+        }
+
+        // Inside ed::Begin/End with all nodes drawn: the one point where
+        // external observers (tests) can safely query node geometry.
+        if (nodes_drawn_hook) {
+            nodes_drawn_hook();
         }
 
         connectLinks();

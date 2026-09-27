@@ -1,6 +1,8 @@
 #pragma once
 #define IMGUI_DEFINE_MATH_OPERATORS
 
+#include <functional>
+
 #include "GUI/widget.h"
 #include "blueprints/builders.h"
 #include "blueprints/images.inl"
@@ -38,13 +40,19 @@ class NODES_UI_IMGUI_API NodeEditorWidgetBase : public IWidget {
    public:
     bool BuildUI() override;
 
+    // Test/diagnostic hook: invoked every frame inside the editor's
+    // ed::Begin()/ed::End() scope, after all nodes were drawn — the only
+    // place where the ed:: API (GetNodeSize, GetCurrentZoom, ...) is
+    // guaranteed to be usable from outside this class.
+    std::function<void()> nodes_drawn_hook;
+
    protected:
     virtual void initialize()
     {
     }
     virtual bool draw_socket_controllers(NodeSocket* input)
     {
-        ImGui::TextUnformatted(input->ui_name);
+        CanvasTextUnformatted(input->ui_name);
         ImGui::Spring(0);
 
         return false;

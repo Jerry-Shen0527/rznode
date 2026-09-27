@@ -7,6 +7,9 @@
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3f.h>
 
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <ranges>
 #include <string>
@@ -31,6 +34,193 @@
 #include "ui_imgui.hpp"
 
 RUZINO_NAMESPACE_OPEN_SCOPE
+
+// ---------------------------------------------------------------------------
+// Zoom-crisp canvas text
+//
+// ax::NodeEditor's canvas post-transforms every vertex it captured while in
+// local space (pos * zoom + translate in ImGuiEx::Canvas::LeaveLocalSpace),
+// so text drawn at the base font size is upscaled on the GPU and looks
+// blurry once zoomed in. With ImGui 1.92 dynamic fonts we can rasterize the
+// same glyphs at the effective screen size and undo the scale on the
+// emitted vertices, keeping layout, item rects and editor measurements in
+// unscaled local units.
+// ---------------------------------------------------------------------------
+void CanvasTextUnformatted(const char* text, const char* text_end)
+{
+    // No live editor in THIS module (e.g. text drawn outside a node-editor
+    // canvas, or after the owning widget was destroyed): plain text. Guarded
+    // because blueprints is a static library — each module keeps its own
+    // s_Editor, so another module's live editor says nothing about ours.
+    if (ed::GetCurrentEditor() == nullptr) {
+        ImGui::TextUnformatted(text, text_end);
+        return;
+    }
+
+    // Zooming out downsamples the base rasterization (no visible loss), so
+    // only zooming in needs the re-rasterization path.
+    const float zoom = ed::GetCurrentZoom();
+    if (zoom <= 1.0f) {
+        ImGui::TextUnformatted(text, text_end);
+        return;
+    }
+
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    ImFont* font = g.Font;
+    const float base_size = g.FontSize;
+    const float inv_zoom = 1.0f / zoom;
+
+    ImDrawList* draw_list = ImGui::GetWindowDrawList();
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const ImVec2 base_text_size = ImGui::CalcTextSize(text, text_end);
+    const unsigned int vtx_begin = draw_list->_VtxCurrentIdx;
+
+    // Draw through the raw draw list — an ImGui::Text() call would register
+    // an item at the ZOOMED size in the horizontal layout the node builder
+    // runs in, making node boxes grow by the zoom factor. Raw AddText emits
+    // no item; layout is submitted separately at base size below.
+    const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text);
+    ImGui::PushFont(font, base_size * zoom);
+    draw_list->AddText(pos, color, text, text_end);
+    ImGui::PopFont();
+
+    // Shrink the freshly emitted vertices back to local scale around the
+    // anchor: the canvas transform scales them up again on screen, so the
+    // quads land exactly where the base-size text would, but sample the
+    // high-resolution rasterization.
+    for (unsigned int i = vtx_begin; i < draw_list->_VtxCurrentIdx; ++i) {
+        ImDrawVert& v = draw_list->VtxBuffer[i];
+        v.pos.x = pos.x + (v.pos.x - pos.x) * inv_zoom;
+        v.pos.y = pos.y + (v.pos.y - pos.y) * inv_zoom;
+    }
+
+    // The single layout item at base metrics: advances the cursor, feeds
+    // the horizontal layout / editor node measurement and provides the
+    // hover rect.
+    ImGui::Dummy(base_text_size);
+}
+
+void CanvasText(const char* fmt, ...)
+{
+    char buffer[512];
+    va_list args;
+    va_start(args, fmt);
+    const int written =
+        ImFormatStringV(buffer, IM_ARRAYSIZE(buffer), fmt, args);
+    va_end(args);
+    if (written <= 0) {
+        return;
+    }
+    CanvasTextUnformatted(buffer);
+}
+
+// ---------------------------------------------------------------------------
+// Built-in zoom probe (see create_canvas_zoom_probe_widget): has to live in
+// this module because blueprints is a static library — the editor singleton
+// it talks to is per-module, so a probe defined in a test executable would
+// drive/measure a different editor than the one CanvasText consults.
+// ---------------------------------------------------------------------------
+namespace {
+class CanvasZoomProbeWidget : public IWidget {
+   public:
+    explicit CanvasZoomProbeWidget(CanvasZoomProbeResult* result)
+        : result_(result)
+    {
+        editor_ = ed::CreateEditor();
+    }
+
+    ~CanvasZoomProbeWidget() override
+    {
+        if (editor_) {
+            ed::SetCurrentEditor(editor_);
+            ed::DestroyEditor(editor_);
+            ed::SetCurrentEditor(nullptr);
+            editor_ = nullptr;
+        }
+    }
+
+    bool BuildUI() override
+    {
+        const ImVec2 window_pos = ImGui::GetWindowPos();
+        const ImVec2 window_size = ImGui::GetWindowSize();
+        result_->canvas_center = ImVec2(
+            window_pos.x + window_size.x * 0.5f,
+            window_pos.y + window_size.y * 0.5f);
+
+        ed::SetCurrentEditor(editor_);
+        ed::Begin("zoom_probe_canvas", ImGui::GetContentRegionAvail());
+
+        const NodeId probe_node(uintptr_t(1));
+        const SocketID probe_pin(uintptr_t(2));
+
+        ed::BeginNode(probe_node);
+        {
+            // Header row, like NodeEditorWidgetBase::BuildUI.
+            ImGui::BeginHorizontal("probe_header");
+            ax::Widgets::Icon(
+                ImVec2(24.0f, 24.0f),
+                ax::Widgets::IconType::Circle,
+                true,
+                ImColor(0, 255, 0, 255),
+                ImColor(32, 32, 32, 255));
+            ImGui::Spring(0);
+            CanvasTextUnformatted("Probe Node Title");
+            ImGui::Spring(1);
+            ImGui::Dummy(ImVec2(0.0f, 28.0f));
+            ImGui::Spring(0);
+            ImGui::EndHorizontal();
+
+            // Pin row with an editable controller, like
+            // draw_socket_controllers.
+            ed::BeginPin(probe_pin, ed::PinKind::Input);
+            ImGui::BeginHorizontal(probe_pin.AsPointer());
+            ax::Widgets::Icon(
+                ImVec2(24.0f, 24.0f),
+                ax::Widgets::IconType::Circle,
+                true,
+                ImColor(0, 255, 0, 255),
+                ImColor(32, 32, 32, 255));
+            ImGui::Spring(0);
+            CanvasTextUnformatted("socket_value");
+            ImGui::Spring(0);
+            static char controller_buffer[32] = "1.0";
+            ImGui::PushItemWidth(120.0f);
+            ImGui::InputText(
+                "##probe_ctrl", controller_buffer, sizeof(controller_buffer));
+            ImGui::PopItemWidth();
+            ImGui::Spring(0);
+            ImGui::EndHorizontal();
+            ed::EndPin();
+        }
+        ed::EndNode();
+
+        result_->zoom = ed::GetCurrentZoom();
+        const float width = ed::GetNodeSize(probe_node).x;
+        if (width > 0.0f) {
+            if (result_->reference_width < 0.0f) {
+                result_->reference_width = width;
+            }
+            result_->max_width_deviation = std::max(
+                result_->max_width_deviation,
+                std::abs(width - result_->reference_width));
+        }
+
+        ed::End();
+        return true;
+    }
+
+   private:
+    ed::EditorContext* editor_ = nullptr;
+    CanvasZoomProbeResult* result_;
+};
+}  // namespace
+
+std::unique_ptr<IWidget> create_canvas_zoom_probe_widget(
+    CanvasZoomProbeResult* result)
+{
+    return std::make_unique<CanvasZoomProbeWidget>(result);
+}
+
 namespace ed = ax::NodeEditor;
 namespace util = ax::NodeEditor::Utilities;
 using namespace ax;
@@ -213,11 +403,22 @@ std::vector<Node*> NodeWidget::create_node_menu(bool cursor)
 
 std::string NodeWidget::GetWindowUniqueName()
 {
-    if (!widget_name.empty()) {
-        return widget_name;
+    if (widget_name.empty()) {
+        return "Node Editor##default";
     }
-    return "NodeEditor##" +
-           std::to_string(reinterpret_cast<uint64_t>(system_.get()));
+    // File-based systems pass the json path as the name. Keep the full path
+    // after ## as the stable id (layout persistence, register_widget dedup)
+    // but show a short display name in the title bar instead of the path.
+    if (widget_name.find('/') != std::string::npos ||
+        widget_name.find('\\') != std::string::npos) {
+        std::filesystem::path path(widget_name);
+        std::string stem = path.stem().string();
+        if (stem.empty()) {
+            stem = "Node Editor";
+        }
+        return "Node Graph: " + stem + "##" + widget_name;
+    }
+    return widget_name;
 }
 
 const char* NodeWidget::GetWindowName()
@@ -305,6 +506,11 @@ std::vector<Node*> NodeWidget::add_node(const std::string& id_name)
     std::vector<Node*> nodes;
 
     auto from_node = tree_->add_node(id_name.c_str());
+    // Unregistered id_name: NodeTree::add_node already logged it and returns
+    // nullptr instead of installing a node whose typeinfo is null.
+    if (!from_node) {
+        return nodes;
+    }
     nodes.push_back(from_node);
 
     auto synchronization =
@@ -320,6 +526,11 @@ std::vector<Node*> NodeWidget::add_node(const std::string& id_name)
             if (related_node_created.find(node_name) ==
                 related_node_created.end()) {
                 auto node = tree_->add_node(node_name.c_str());
+                if (!node) {
+                    // A boundary node of the synchronization group is not
+                    // registered; a half-built boundary set is unusable.
+                    return {};
+                }
                 nodes.push_back(node);
                 related_node_created[node_name] = node;
             }
@@ -548,7 +759,7 @@ bool NodeWidget::draw_socket_controllers(NodeSocket* input)
     auto& socket_min = input->dataField.min;
     auto& socket_max = input->dataField.max;
     auto draw_plain_label = [&]() {
-        ImGui::TextUnformatted(input->ui_name);
+        CanvasTextUnformatted(input->ui_name);
         ImGui::Spring(0);
     };
 
