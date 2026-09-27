@@ -391,6 +391,20 @@ Node* NodeTree::add_node(const char* idname)
 {
     auto node = std::make_unique<Node>(this, idname);
     auto bare = node.get();
+
+    // An unregistered id_name leaves typeinfo null (Node::nodeTypeFind has
+    // already logged it) and the node invalid. Do NOT install it: everything
+    // downstream (refresh_node, serialize, the editor's INVISIBLE check)
+    // dereferences typeinfo unconditionally, so pushing it turned a typo in a
+    // caller's id_name into a null dereference. Fail loudly-but-safely.
+    if (!bare->valid()) {
+        spdlog::error(
+            "NodeTree::add_node: node type '{}' is not registered - node not "
+            "created",
+            idname ? idname : "<null>");
+        return nullptr;
+    }
+
     nodes.push_back(std::move(node));
     bare->refresh_node();
     return bare;
@@ -839,6 +853,12 @@ NodeLink* NodeTree::add_link(
             fromsock->type_info, tosock->type_info);
 
         auto middle_node = add_node(conversion_node_name.c_str());
+        if (!middle_node) {
+            // The conversion node type is not registered (add_node logged
+            // it) - the link cannot be built; fail without touching the
+            // half-made link state.
+            return nullptr;
+        }
         assert(middle_node->get_inputs().size() == 1);
         assert(middle_node->get_outputs().size() == 1);
 
