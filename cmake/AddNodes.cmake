@@ -143,8 +143,10 @@ function(add_nodes)
     endforeach()
 
 
-    # When JSON_DIR is specified, write directly to OUT_BINARY_DIR/Plugins (no install needed)
-    # When JSON_DIR is not specified, write to OUT_BINARY_DIR and install to bin/
+    # When JSON_DIR is specified, the manifest goes to OUT_BINARY_DIR/<JSON_DIR>/
+    # (in-repo: Binaries/<Build>/Plugins; SDK/external builds: <sdk>/bin/Plugins,
+    # as set by RuzinoConfig.cmake) — the directory the host apps scan at startup.
+    # When JSON_DIR is not specified, write to OUT_BINARY_DIR itself.
     if(ARG_JSON_DIR)
         set(_json_output_path "${OUT_BINARY_DIR}/${ARG_JSON_DIR}/${ARG_TARGET_NAME}.json")
     else()
@@ -160,9 +162,16 @@ function(add_nodes)
     )
     set_target_properties(${ARG_TARGET_NAME}_json_target PROPERTIES FOLDER "Nodes/JSON")
 
-    # Install the generated JSON file (only when not already in RUZINO_BIN_DIR)
-    if(NOT ARG_JSON_DIR)
-        install(FILES ${OUT_BINARY_DIR}/${ARG_TARGET_NAME}.json
+    # Install the generated manifest so `cmake --install` populates
+    # <prefix>/bin/Plugins/ next to the node DLLs (bin/). Without this, an
+    # installed SDK ships no plugin descriptors and the host apps find no
+    # nodes under ./Plugins.
+    if(ARG_JSON_DIR)
+        install(FILES ${_json_output_path}
+            DESTINATION bin/${ARG_JSON_DIR}
+        )
+    else()
+        install(FILES ${_json_output_path}
             DESTINATION bin
         )
     endif()
