@@ -61,11 +61,9 @@ endif()
 
 add_subdirectory(ext/entt)
 
-# Enable spdlog install rules for cmake --install
-set(SPDLOG_INSTALL ON CACHE BOOL "Generate the install target for spdlog" FORCE)
-add_subdirectory(ext/spdlog)
-
-set_target_properties(spdlog PROPERTIES ${OUTPUT_DIR})
+if(NOT TARGET spdlog::spdlog)
+    find_package(spdlog CONFIG REQUIRED)
+endif()
 
 add_subdirectory(core)
 add_subdirectory(system)
