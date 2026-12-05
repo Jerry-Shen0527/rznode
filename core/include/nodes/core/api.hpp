@@ -1,6 +1,7 @@
 #pragma once
 
 #include "entt/meta/factory.hpp"
+#include "entt/meta/resolve.hpp"
 #include "nodes/core/api.h"
 #include "socket.hpp"
 
@@ -35,7 +36,7 @@ inline std::string type_name()
 template<typename TYPE>
 inline void register_cpp_type()
 {
-    entt::meta<TYPE>(get_entt_ctx()).type(entt::type_hash<TYPE>());
+    entt::meta_factory<TYPE>{ get_entt_ctx() }.type(entt::type_hash<TYPE>());
     if (!entt::hashed_string{ type_name<TYPE>().data() } ==
         entt::type_hash<TYPE>()) {
         assert(false);

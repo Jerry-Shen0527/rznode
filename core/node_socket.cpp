@@ -57,7 +57,7 @@ void NodeSocket::Serialize(nlohmann::json& value)
     socket["optional"] = optional;
 
     if (dataField.value) {
-        switch (type_info.id()) {
+        switch (type_info.alias()) {
             using namespace entt::literals;
             case entt::type_hash<int>().value():
                 socket["value"] = default_value_typed<int>();
@@ -135,7 +135,7 @@ void NodeSocket::DeserializeValue(const nlohmann::json& value)
 {
     if (dataField.value) {
         if (value.find("value") != value.end()) {
-            switch (type_info.id()) {
+            switch (type_info.alias()) {
                 case entt::type_hash<int>():
                     default_value_typed<int&>() = value["value"];
                     break;

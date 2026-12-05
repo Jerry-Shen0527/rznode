@@ -59,13 +59,15 @@ set_target_properties(gtest_main PROPERTIES ${OUTPUT_DIR})
 
 endif()
 
+set(ENTT_INSTALL ON)
 add_subdirectory(ext/entt)
 
-# Enable spdlog install rules for cmake --install
-set(SPDLOG_INSTALL ON CACHE BOOL "Generate the install target for spdlog" FORCE)
-add_subdirectory(ext/spdlog)
-
-set_target_properties(spdlog PROPERTIES ${OUTPUT_DIR})
+if(NOT TARGET spdlog::spdlog)
+    find_package(spdlog CONFIG REQUIRED)
+endif()
+if(NOT TARGET nlohmann_json::nlohmann_json)
+    find_package(nlohmann_json 3.12.0 EXACT CONFIG REQUIRED)
+endif()
 
 add_subdirectory(core)
 add_subdirectory(system)

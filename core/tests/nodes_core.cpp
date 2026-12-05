@@ -26,19 +26,17 @@ TEST_F(NodeCoreTest, TYPENAME)
     auto type = get_socket_type<int>();
     ASSERT_TRUE(type);
 
-    type = get_socket_type(entt::hashed_string{ type_name<int>().data() });
+    type = get_socket_type(type_name<int>().c_str());
 
     ASSERT_TRUE(type);
 
     // std::string
     register_cpp_type<std::string>();
-    auto type2 =
-        get_socket_type(entt::hashed_string{ type_name<std::string>().data() });
+    auto type2 = get_socket_type(type_name<std::string>().c_str());
     ASSERT_TRUE(type2);
 
     // false
-    auto type3 =
-        get_socket_type(entt::hashed_string{ type_name<float>().data() });
+    auto type3 = get_socket_type(type_name<float>().c_str());
     ASSERT_FALSE(type3);
 
     ASSERT_EQ(
@@ -46,8 +44,8 @@ TEST_F(NodeCoreTest, TYPENAME)
         entt::type_hash<float>());
 
     register_cpp_type<std::function<void(int)>>();
-    auto func_type = get_socket_type(
-        entt::hashed_string{ type_name<std::function<void(int)>>().data() });
+    auto func_type =
+        get_socket_type(type_name<std::function<void(int)>>().c_str());
     ASSERT_TRUE(func_type);
 
     auto f = func_type.construct();

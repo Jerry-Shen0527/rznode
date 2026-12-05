@@ -541,7 +541,8 @@ void EagerNodeTreeExecutor::prepare_memory()
 
             bool type_matches = false;
             if (socket_type && cached_value) {
-                type_matches = (socket_type.id() == cached_value.type().id());
+                type_matches =
+                    (socket_type.alias() == cached_value.type().alias());
             }
             else if (!socket_type && !cached_value) {
                 // Both empty, consider as matching
@@ -591,7 +592,8 @@ void EagerNodeTreeExecutor::prepare_memory()
 
             bool type_matches = false;
             if (socket_type && cached_value) {
-                type_matches = (socket_type.id() == cached_value.type().id());
+                type_matches =
+                    (socket_type.alias() == cached_value.type().alias());
             }
             else if (!socket_type && !cached_value) {
                 // Both empty, consider as matching
