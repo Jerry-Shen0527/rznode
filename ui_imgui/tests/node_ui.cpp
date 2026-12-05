@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <vector>
 
@@ -13,6 +14,7 @@
 #include "blueprints/widgets.h"
 #include "gtest/gtest.h"
 #include "imgui.h"
+#include "nodes/core/io/json.hpp"
 #include "nodes/core/node_tree.hpp"
 #include "nodes/system/node_system.hpp"
 #include "nodes/ui/imgui.hpp"
@@ -24,7 +26,7 @@
 
 using namespace Ruzino;
 
-namespace ed = ax::NodeEditor;
+namespace ed = Ruzino::ax::NodeEditor;
 
 class Widget : public IWidget {
    public:
@@ -137,6 +139,14 @@ int main()
         widget_desc.system = system_;
         system_->set_node_tree_executor(create_node_tree_executor({}));
         widget_desc.json_path = "testtest.json";
+        LinkId test_link = 0;
+        bool deletion_queued = false;
+        const auto saved_link_exists = [&] {
+            std::ifstream input(widget_desc.json_path);
+            const auto saved = nlohmann::json::parse(input, nullptr, false);
+            return saved.is_object() && saved.contains("links_info") &&
+                   saved["links_info"].contains(std::to_string(test_link.Get()));
+        };
         std::unique_ptr<IWidget> node_widget =
             std::move(create_node_imgui_widget(widget_desc));
 
@@ -161,6 +171,12 @@ int main()
             // An unknown id must be rejected (logged, nullptr), not installed
             // with a null typeinfo - that used to crash in refresh_node.
             unknown_id_rejected = tree->add_node("node_add") == nullptr;
+            if (runtime_nodes.size() == 3) {
+                auto* output = runtime_nodes[0]->get_output_socket("value");
+                auto* input = runtime_nodes[2]->get_input_socket("info");
+                if (auto* link = tree->add_link(output, input))
+                    test_link = link->ID;
+            }
         };
 
         window.register_widget(std::move(node_widget));
@@ -188,11 +204,13 @@ int main()
         // 0x2E0 AV crash class. Seeing the widget's editor from here is the
         // linkage regression check.
         static bool shared_editor_seen = false;
-        window.register_function_after_frame([](Window* window) {
+        window.register_function_after_frame([&](Window* window) {
             static int frame_count = 0;
             ++frame_count;
             if (frame_count == 10) {
                 shared_editor_seen = ed::GetCurrentEditor() != nullptr;
+                if (shared_editor_seen && test_link && saved_link_exists())
+                    deletion_queued = ed::DeleteLink(test_link);
             }
             if (frame_count > 100) {
                 window->close();
@@ -212,10 +230,15 @@ int main()
             });
         runtime_population_ok = runtime_nodes.size() == 3 && all_still_alive &&
                                 unknown_id_rejected && shared_editor_seen;
+        const bool link_removal_saved = deletion_queued &&
+                                        !tree->find_link(test_link) &&
+                                        !saved_link_exists();
+        runtime_population_ok &= link_removal_saved;
         std::cout << "[phase1] runtime_nodes=" << runtime_nodes.size()
                   << " alive=" << all_still_alive
                   << " unknown_id_rejected=" << unknown_id_rejected
                   << " shared_editor=" << shared_editor_seen
+                  << " link_removal_saved=" << link_removal_saved
                   << (runtime_population_ok ? "  [OK]" : "  [FAIL]")
                   << std::endl;
     }

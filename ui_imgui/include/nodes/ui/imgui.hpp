@@ -7,10 +7,6 @@
 RUZINO_NAMESPACE_OPEN_SCOPE
 class Stage;
 
-namespace ax::NodeEditor {
-enum class SaveReasonFlags : uint32_t;
-}
-
 class NodeSystem;
 
 struct NODES_UI_IMGUI_API NodeSystemStorage {

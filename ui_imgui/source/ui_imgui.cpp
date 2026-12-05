@@ -23,7 +23,6 @@
 #include "glm/vec3.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"
-#include "nodes/core/io/json.hpp"
 #include "nodes/core/node_link.hpp"
 #include "nodes/core/node_tree.hpp"
 #include "nodes/core/socket.hpp"
@@ -48,10 +47,7 @@ RUZINO_NAMESPACE_OPEN_SCOPE
 // ---------------------------------------------------------------------------
 void CanvasTextUnformatted(const char* text, const char* text_end)
 {
-    // No live editor in THIS module (e.g. text drawn outside a node-editor
-    // canvas, or after the owning widget was destroyed): plain text. Guarded
-    // because blueprints is a static library — each module keeps its own
-    // s_Editor, so another module's live editor says nothing about ours.
+    // The shared editor context is available while a canvas draws.
     if (ed::GetCurrentEditor() == nullptr) {
         ImGui::TextUnformatted(text, text_end);
         return;
@@ -284,68 +280,7 @@ NodeWidget::NodeWidget(const NodeWidgetSettings& desc)
 
 void NodeWidget::initialize()
 {
-    ed::Config config;
-
-    config.UserPointer = this;
-
-    config.SaveSettings = [](const char* data,
-                             size_t size,
-                             ax::NodeEditor::SaveReasonFlags reason,
-                             void* userPointer) -> bool {
-        // No Navigation early-out: pan/zoom is exactly what must persist.
-        // The editor only saves when no gesture is in progress, so this is
-        // one write per navigation gesture, not per frame.
-        auto ptr = static_cast<NodeWidget*>(userPointer);
-        auto storage = ptr->storage_.get();
-
-        auto ui_json = std::string(data + 1, size - 2);
-
-        ptr->tree_->set_ui_settings(ui_json);
-
-        std::string node_serialize = ptr->tree_->serialize();
-
-        storage->save(node_serialize);
-        return true;
-    };
-
-    config.LoadSettings = [](void* userPointer) {
-        auto ptr = static_cast<NodeWidget*>(userPointer);
-        auto storage = ptr->storage_.get();
-
-        std::string data = storage->load();
-        if (!data.empty()) {
-            // Stage cleanup / schema drift can leave a malformed blob in the
-            // prim custom data. NodeTree::deserialize parses with exceptions
-            // enabled, and a parse_error escaping through the imgui frame
-            // terminates the process — recover to an empty tree instead.
-            nlohmann::json parsed = nlohmann::json::parse(data, nullptr, false);
-            if (parsed.is_discarded() || !parsed.is_object()) {
-                spdlog::warn(
-                    "Stored node-tree JSON for editor '{}' is malformed — "
-                    "starting with an empty tree",
-                    ptr->GetWindowUniqueName());
-                return std::string();
-            }
-            ptr->tree_->deserialize(data);
-
-            // Drop view.visible_rect before handing the blob to the editor:
-            // with it present, EditorContext::LoadSettings re-fits the view
-            // to whatever canvas size exists on the first frame after
-            // restart (degenerate while the dock layout settles), clamping
-            // the zoom to an extreme. Verbatim view.scroll/zoom restores
-            // exactly what was saved.
-            nlohmann::json& merged = parsed;
-            if (merged.contains("view") && merged["view"].is_object() &&
-                merged["view"].contains("visible_rect")) {
-                merged["view"].erase("visible_rect");
-                data = merged.dump();
-            }
-        }
-
-        return data;
-    };
-
-    m_Editor = ed::CreateEditor(&config);
+    initialize_editor(true);
 }
 
 std::vector<Node*> NodeWidget::create_node_menu(bool cursor)
@@ -764,7 +699,7 @@ bool NodeWidget::draw_socket_controllers(NodeSocket* input)
     };
 
     bool changed = false;
-    switch (input->type_info.id()) {
+    switch (input->type_info.alias()) {
         default: draw_plain_label(); break;
         case entt::type_hash<int>().value():
             if (!socket_value || !socket_min || !socket_max) {

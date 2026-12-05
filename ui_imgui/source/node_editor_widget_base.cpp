@@ -5,7 +5,9 @@
 #include "nodes/ui/imgui.hpp"
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include <imgui_internal.h>
+#include <spdlog/spdlog.h>
 
+#include <cstring>
 #include <fstream>
 #include <string>
 
@@ -16,6 +18,7 @@
 #include "blueprints/widgets.h"
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "nodes/core/io/json.hpp"
 #include "nodes/core/node_link.hpp"
 #include "nodes/core/node_tree.hpp"
 #include "nodes/core/socket.hpp"
@@ -39,15 +42,55 @@ NodeEditorWidgetBase::NodeEditorWidgetBase(const NodeWidgetSettings& desc)
 
 NodeEditorWidgetBase::~NodeEditorWidgetBase()
 {
-    if (m_Editor) {
-        ed::SetCurrentEditor(m_Editor);
+    if (m_Editor)
         ed::DestroyEditor(m_Editor);
-        // DestroyEditor does not clear the current-editor pointer — leave it
-        // dangling and every later ed:: call in this module would read freed
-        // memory (observed with GetCurrentZoom returning garbage).
-        ed::SetCurrentEditor(nullptr);
-        m_Editor = nullptr;
-    }
+}
+
+void NodeEditorWidgetBase::initialize_editor(bool restore_graph)
+{
+    restore_graph_ = restore_graph;
+    ed::Config config;
+    config.SettingsFile = nullptr;
+    config.UserPointer = this;
+    config.SaveSettings = [](const char* data, size_t size, ed::SaveReasonFlags, void* user) {
+        auto& widget = *static_cast<NodeEditorWidgetBase*>(user);
+        widget.tree_->set_ui_settings(std::string(data, size));
+        widget.storage_->save(widget.tree_->serialize());
+        widget.pending_link_save_ = false;
+        return true;
+    };
+    config.LoadSettings = [](char* destination, void* user) -> size_t {
+        auto& widget = *static_cast<NodeEditorWidgetBase*>(user);
+        if (destination) {
+            const auto size = widget.layout_to_load_.size();
+            std::memcpy(destination, widget.layout_to_load_.data(), size);
+            widget.layout_to_load_.clear();
+            return size;
+        }
+
+        // Upstream first asks for the byte count, then copies that snapshot.
+        const auto data = widget.storage_->load();
+        if (data.empty())
+            return 0;
+        auto layout = nlohmann::json::parse(data, nullptr, false);
+        if (!layout.is_object()) {
+            spdlog::warn("Ignoring malformed settings for '{}'", widget.GetWindowUniqueName());
+            return 0;
+        }
+        if (widget.restore_graph_)
+            widget.tree_->deserialize(data);
+        layout.erase("nodes_info");
+        layout.erase("links_info");
+        layout.erase("sockets_info");
+        // The first canvas size may still be settling. Restore scroll and zoom
+        // verbatim instead of making the editor refit the last visible bounds.
+        if (layout.contains("view") && layout["view"].is_object())
+            layout["view"].erase("visible_rect");
+        widget.layout_to_load_ = layout.dump();
+        widget.tree_->set_ui_settings(widget.layout_to_load_);
+        return widget.layout_to_load_.size();
+    };
+    m_Editor = ed::CreateEditor(&config);
 }
 
 bool NodeEditorWidgetBase::Begin()
@@ -215,7 +258,8 @@ bool NodeEditorWidgetBase::BuildUI()
                             ImGui::Dummy(ImVec2(0.0f, 0.0f));
                             if (ed::AcceptNewItem(
                                     ImColor(128, 255, 128), 4.0f)) {
-                                tree_->add_link(startPinId, endPinId);
+                                pending_link_save_ |=
+                                    tree_->add_link(startPinId, endPinId) != nullptr;
 
                                 // Mark the receiving node (and downstream) as
                                 // dirty The upstream nodes remain clean and can
@@ -286,6 +330,7 @@ bool NodeEditorWidgetBase::BuildUI()
                         auto* link = tree_->find_link(linkId);
                         Node* affected_node = nullptr;
                         if (link) {
+                            pending_link_save_ = true;
                             // The receiving end is the input socket
                             if (link->to_sock &&
                                 link->to_sock->in_out == PinKind::Input) {
@@ -426,6 +471,12 @@ bool NodeEditorWidgetBase::BuildUI()
     ImGui::Dummy(ImVec2(0.0f, 0.0f));
 
     ed::End();
+    // Links live in the graph model. Their creation and removal can leave the
+    // upstream layout unchanged, so flush any edit its callback did not save.
+    if (pending_link_save_) {
+        storage_->save(tree_->serialize());
+        pending_link_save_ = false;
+    }
 
     // None
     // io.ConfigFlags = ImGuiConfigFlags_None;

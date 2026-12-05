@@ -476,7 +476,7 @@ std::string tree_serialize(
     const NodePtrContainer& nodes,
     const NodeLinkPtrContainer& links,
     const NodeSocketPtrContainer& sockets,
-    const std::string& ui_settings = "{}")
+    const std::string& ui_settings)
 {
     nlohmann::json value;
 
@@ -495,19 +495,20 @@ std::string tree_serialize(
         socket->Serialize(sockets_info);
     }
 
-    std::ostringstream s;
-    s << value.dump();
-
-    auto node_serialize = s.str();
-    node_serialize.erase(node_serialize.end() - 1);
-
     if (!ui_settings.empty()) {
-        node_serialize += "," + ui_settings + '}';
+        auto layout = nlohmann::json::parse(ui_settings, nullptr, false);
+        if (layout.is_discarded()) {
+            // Older callers pass the members of the layout object.
+            layout = nlohmann::json::parse("{" + ui_settings + "}", nullptr, false);
+        }
+        if (layout.is_object()) {
+            for (auto& [key, entry] : layout.items()) {
+                if (!value.contains(key))
+                    value[key] = std::move(entry);
+            }
+        }
     }
-    else {
-        node_serialize += '}';
-    }
-    return node_serialize;
+    return value.dump();
 }
 
 // remembder to adopt the node!

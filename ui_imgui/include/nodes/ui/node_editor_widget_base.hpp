@@ -50,6 +50,7 @@ class NODES_UI_IMGUI_API NodeEditorWidgetBase : public IWidget {
     virtual void initialize()
     {
     }
+    void initialize_editor(bool restore_graph);
     virtual bool draw_socket_controllers(NodeSocket* input)
     {
         CanvasTextUnformatted(input->ui_name);
@@ -101,6 +102,9 @@ class NODES_UI_IMGUI_API NodeEditorWidgetBase : public IWidget {
     std::unique_ptr<NodeSystemStorage> storage_;
 
    private:
+    bool restore_graph_ = false;
+    bool pending_link_save_ = false;
+    std::string layout_to_load_;
     static nvrhi::TextureHandle LoadTexture(
         const unsigned char* data,
         size_t buffer_size);
