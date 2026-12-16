@@ -83,7 +83,7 @@ function(GEN_NODES_JSON TARGET_NAME)
 endfunction()
 
 function(add_nodes)
-    cmake_parse_arguments(ARG "" "TARGET_NAME;JSON_DIR" "SRC_DIRS;SRC_FILES;CONVERSION_DIRS;CONVERSION_FILES;DEP_LIBS;COMPILE_DEFS;COMPILE_OPTIONS;EXTRA_INCLUDE_DIRS" ${ARGN})
+    cmake_parse_arguments(ARG "" "TARGET_NAME;JSON_DIR;PCH" "NO_PCH;SRC_DIRS;SRC_FILES;CONVERSION_DIRS;CONVERSION_FILES;DEP_LIBS;COMPILE_DEFS;COMPILE_OPTIONS;EXTRA_INCLUDE_DIRS" ${ARGN})
 
     if(NOT ARG_TARGET_NAME)
         message(FATAL_ERROR "add_nodes: TARGET_NAME not specified")
@@ -106,9 +106,21 @@ function(add_nodes)
 
     set(ALL_THAT_NEEDS_TO_BE_COMPILED ${ARG_SRC_FILES_IN_DIRS} ${ARG_CONVERSION_IN_DIRS} ${ARG_SRC_FILES} ${ARG_CONVERSION_FILES})
 
+    # Private PCH per family. Keep SDK consumers and dissimilar targets separate.
+    set(pch_target "")
+    if(MSVC AND RZNODE_SHARED_PCH AND ARG_PCH AND NOT TARGET Ruzino::nodes_core)
+        set(pch_target "${ARG_TARGET_NAME}_pch")
+        set(pch_source "${CMAKE_CURRENT_BINARY_DIR}/${pch_target}.cpp")
+        file(GENERATE OUTPUT "${pch_source}" CONTENT "// PCH producer only.\n")
+        list(PREPEND ALL_THAT_NEEDS_TO_BE_COMPILED "${pch_source}")
+    endif()
     foreach(source ${ALL_THAT_NEEDS_TO_BE_COMPILED})
         get_filename_component(target_name ${source} NAME_WE)
-        add_library(${target_name} MODULE ${source})
+        if(target_name STREQUAL pch_target)
+            add_library(${target_name} OBJECT ${source})
+        else()
+            add_library(${target_name} MODULE ${source})
+        endif()
         set_target_properties(${target_name} PROPERTIES
             ${OUTPUT_DIR}
             FOLDER "Nodes/${ARG_TARGET_NAME}"
@@ -131,6 +143,16 @@ function(add_nodes)
         # Suppress C4251 warning for MSVC
         if(MSVC)
             target_compile_options(${target_name} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/wd4251 /wd4996>)
+        endif()
+
+        if(target_name STREQUAL pch_target)
+            target_compile_definitions(${target_name} PRIVATE RZNODE_MODULE_EXPORTS)
+            target_precompile_headers(${target_name} PRIVATE "${ARG_PCH}")
+            continue()
+        elseif(pch_target AND NOT target_name IN_LIST ARG_NO_PCH)
+            # Node DLLs export their C entry points explicitly.
+            set_property(TARGET ${target_name} PROPERTY DEFINE_SYMBOL RZNODE_MODULE_EXPORTS)
+            target_precompile_headers(${target_name} REUSE_FROM ${pch_target})
         endif()
 
         # Install the node module
