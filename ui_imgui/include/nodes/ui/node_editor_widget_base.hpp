@@ -103,7 +103,8 @@ class NODES_UI_IMGUI_API NodeEditorWidgetBase : public IWidget {
 
    private:
     bool restore_graph_ = false;
-    bool pending_link_save_ = false;
+    bool pending_graph_save_ = false;
+    std::shared_ptr<NodeGraphExecution> execution_;
     std::string layout_to_load_;
     static nvrhi::TextureHandle LoadTexture(
         const unsigned char* data,

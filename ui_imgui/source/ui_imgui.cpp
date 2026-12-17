@@ -1,6 +1,7 @@
 
 
 #include "entt/core/type_info.hpp"
+#include "RHI/interaction_trace.hpp"
 #include "entt/meta/meta.hpp"
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include <imgui_internal.h>
@@ -22,6 +23,7 @@
 #include "glm/vec2.hpp"
 #include "glm/vec3.hpp"
 #include "imgui.h"
+#include "imgui_stdlib.h"
 #include "imgui_internal.h"
 #include "nodes/core/node_link.hpp"
 #include "nodes/core/node_tree.hpp"
@@ -730,9 +732,8 @@ bool NodeWidget::draw_socket_controllers(NodeSocket* input)
                 draw_plain_label();
                 break;
             }
-            socket_value.cast<std::string&>().resize(255);
             changed |= ImGui::InputText(
-                widget_id, socket_value.cast<std::string&>().data(), 255);
+                widget_id, &socket_value.cast<std::string&>());
             break;
         case entt::type_hash<bool>().value():
             if (!socket_value) {
@@ -855,6 +856,8 @@ void NodeWidget::create_new_node(ImVec2 openPopupPosition)
                 createNewNode = false;
                 tree_->SetDirty();
 
+                RZ_UI_EVENT("ui.create_node", "id={} node={}",
+                            node->ID.Get(), node->ui_name);
                 ed::SetNodePosition(node->ID, newNodePostion);
 
                 newNodePostion += ImVec2(200, 0);

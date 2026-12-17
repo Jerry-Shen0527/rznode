@@ -8,6 +8,17 @@ RUZINO_NAMESPACE_OPEN_SCOPE
 class Stage;
 
 class NodeSystem;
+class NodeTree;
+
+// Optional owner for graphs evaluated together outside this widget.
+// The host draws its controls above the canvas, then syncs the restored
+// tree inside the editor context. Ordinary editors use the local executor.
+struct NodeGraphExecution {
+    virtual ~NodeGraphExecution() = default;
+    virtual bool draw_header() = 0;  // true when the host owns this frame
+    virtual void sync_nodes(NodeTree& tree) = 0;
+    virtual void request_run() = 0;
+};
 
 struct NODES_UI_IMGUI_API NodeSystemStorage {
     virtual ~NodeSystemStorage() = default;
@@ -25,6 +36,7 @@ struct NODES_UI_IMGUI_API NodeWidgetSettings {
     }
 
     std::shared_ptr<NodeSystem> system;
+    std::shared_ptr<NodeGraphExecution> execution;
     virtual std::unique_ptr<NodeSystemStorage> create_storage() const = 0;
 
     friend class NodeWidget;

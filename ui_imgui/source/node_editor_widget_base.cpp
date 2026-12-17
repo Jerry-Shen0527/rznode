@@ -1,4 +1,5 @@
 #include "nodes/ui/node_editor_widget_base.hpp"
+#include "RHI/interaction_trace.hpp"
 
 #include "entt/core/type_info.hpp"
 #include "entt/meta/meta.hpp"
@@ -30,9 +31,10 @@
 RUZINO_NAMESPACE_OPEN_SCOPE
 
 NodeEditorWidgetBase::NodeEditorWidgetBase(const NodeWidgetSettings& desc)
-    : storage_(desc.create_storage()),
-      system_(desc.system),  // Keep the system alive
-      tree_(desc.system->get_node_tree())
+    : system_(desc.system),  // Keep the system alive
+      tree_(desc.system->get_node_tree()),
+      storage_(desc.create_storage()),
+      execution_(desc.execution)
 {
     m_HeaderBackground =
         LoadTexture(BlueprintBackground, sizeof(BlueprintBackground));
@@ -55,8 +57,9 @@ void NodeEditorWidgetBase::initialize_editor(bool restore_graph)
     config.SaveSettings = [](const char* data, size_t size, ed::SaveReasonFlags, void* user) {
         auto& widget = *static_cast<NodeEditorWidgetBase*>(user);
         widget.tree_->set_ui_settings(std::string(data, size));
+        ui_trace::Scope save("ui.graph_save");
         widget.storage_->save(widget.tree_->serialize());
-        widget.pending_link_save_ = false;
+        widget.pending_graph_save_ = false;
         return true;
     };
     config.LoadSettings = [](char* destination, void* user) -> size_t {
@@ -99,8 +102,7 @@ bool NodeEditorWidgetBase::Begin()
     if (res) {
         auto& io = ImGui::GetIO();
 
-        io.ConfigFlags =
-            ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_DockingEnable;
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
         ed::SetCurrentEditor(m_Editor);
     }
 
@@ -108,7 +110,15 @@ bool NodeEditorWidgetBase::Begin()
 }
 bool NodeEditorWidgetBase::BuildUI()
 {
+    const bool external = execution_ && execution_->draw_header();
     ed::Begin(GetWindowUniqueName().c_str(), ImGui::GetContentRegionAvail());
+    if (external) {
+        tree_->ensure_topology_cache();
+        execution_->sync_nodes(*tree_);
+    }
+    const auto initial_revision = tree_->topology_revision();
+    auto* executor = external ? nullptr : get_executor();
+    std::string hovered_execution_error;
     {
         auto cursorTopLeft = ImGui::GetCursorScreenPos();
 
@@ -135,15 +145,19 @@ bool NodeEditorWidgetBase::BuildUI()
                     color = ImColor(18, 15, 16, 255);
                 }
 
-                if (!node->execution_failed.empty()) {
-                    color = ImColor(255, 0, 0, 255);
+                if (!node->execution_failed.empty() &&
+                    !(external && node->MISSING_INPUT)) {
+                    color = ImColor(118, 53, 47, 255);
                 }
                 builder.Header(color);
                 ImGui::Spring(0);
                 CanvasTextUnformatted(node->ui_name.c_str());
                 if (!node->execution_failed.empty()) {
-                    CanvasTextUnformatted(
-                        (": " + node->execution_failed).c_str());
+                    ImGui::Spring(0);
+                    CanvasTextUnformatted("!");
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+                        hovered_execution_error = node->execution_failed;
+                    }
                 }
                 ImGui::Spring(1);
                 ImGui::Dummy(ImVec2(0, 28));
@@ -171,9 +185,14 @@ bool NodeEditorWidgetBase::BuildUI()
                 else {
                     ImGui::PushItemWidth(120.0f);
                     if (draw_socket_controllers(input)) {
+                        RZ_UI_EVENT("ui.socket",
+                                    "node={} id={} input={} pin={}",
+                                    node->ui_name, node->ID.Get(),
+                                    input->ui_name, input->ID.Get());
                         tree_->SetDirty();
+                        pending_graph_save_ |= external;
                         // Notify executor that socket value changed
-                        if (auto* executor = get_executor()) {
+                        if (executor) {
                             executor->notify_socket_dirty(input);
                         }
                     }
@@ -258,13 +277,16 @@ bool NodeEditorWidgetBase::BuildUI()
                             ImGui::Dummy(ImVec2(0.0f, 0.0f));
                             if (ed::AcceptNewItem(
                                     ImColor(128, 255, 128), 4.0f)) {
-                                pending_link_save_ |=
+                                RZ_UI_EVENT("ui.link",
+                                            "pin={} to={}", startPinId.Get(),
+                                            endPinId.Get());
+                                pending_graph_save_ |=
                                     tree_->add_link(startPinId, endPinId) != nullptr;
 
                                 // Mark the receiving node (and downstream) as
                                 // dirty The upstream nodes remain clean and can
                                 // use cache
-                                if (auto* executor = get_executor()) {
+                                if (executor) {
                                     // Find the input socket (receiving end)
                                     NodeSocket* input_socket = nullptr;
                                     if (startPin->in_out == PinKind::Input) {
@@ -318,8 +340,11 @@ bool NodeEditorWidgetBase::BuildUI()
                             [nodeId](auto& node) {
                                 return node->ID == nodeId;
                             });
-                        if (id != tree_->nodes.end())
+                        if (id != tree_->nodes.end()) {
+                            RZ_UI_EVENT("ui.delete_node", "id={} node={}",
+                                        nodeId.Get(), (*id)->ui_name);
                             tree_->delete_node(nodeId);
+                        }
                     }
                 }
 
@@ -330,7 +355,7 @@ bool NodeEditorWidgetBase::BuildUI()
                         auto* link = tree_->find_link(linkId);
                         Node* affected_node = nullptr;
                         if (link) {
-                            pending_link_save_ = true;
+                            pending_graph_save_ = true;
                             // The receiving end is the input socket
                             if (link->to_sock &&
                                 link->to_sock->in_out == PinKind::Input) {
@@ -338,14 +363,15 @@ bool NodeEditorWidgetBase::BuildUI()
                             }
                         }
 
+                        RZ_UI_EVENT("ui.unlink", "id={}", linkId.Get());
                         tree_->delete_link(linkId);
 
                         // Mark the node that lost its input connection as dirty
                         // We notify the node (not socket) because the socket
                         // might have been removed from the node during
                         // delete_link if it was part of a SocketGroup
-                        if (affected_node && get_executor()) {
-                            get_executor()->notify_node_dirty(affected_node);
+                        if (affected_node && executor) {
+                            executor->notify_node_dirty(affected_node);
                         }
                     }
                 }
@@ -368,6 +394,12 @@ bool NodeEditorWidgetBase::BuildUI()
     selectedNodes.resize(nodeCount);
 
     ed::Suspend();
+    if (!hovered_execution_error.empty() && ImGui::BeginTooltip()) {
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 32.0f);
+        ImGui::TextUnformatted(hovered_execution_error.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
     if (ed::ShowNodeContextMenu(&contextNodeId))
         ImGui::OpenPopup("Node Context Menu");
     else if (ed::ShowPinContextMenu(&contextPinId))
@@ -394,10 +426,14 @@ bool NodeEditorWidgetBase::BuildUI()
         else
             ImGui::Text("Unknown node: %p", contextNodeId.AsPointer());
         ImGui::Separator();
-        if (ImGui::MenuItem("Run")) {
-            execute_tree(node);
+        if (ImGui::MenuItem(external ? "Run Graph" : "Run")) {
+            RZ_UI_EVENT("ui.run_node", "id={}", contextNodeId.Get());
+            if (external)
+                execution_->request_run();
+            else
+                execute_tree(node);
         }
-        if (node->is_node_group())
+        if (node && node->is_node_group())
             if (ImGui::MenuItem("UnGroup")) {
                 if (node) {
                     ed::DeleteNode(node->ID);
@@ -470,16 +506,22 @@ bool NodeEditorWidgetBase::BuildUI()
     // check asserts. Submit a zero-size item to clear the flag.
     ImGui::Dummy(ImVec2(0.0f, 0.0f));
 
+    if (external && tree_->topology_revision() != initial_revision)
+        pending_graph_save_ = true;
     ed::End();
-    // Links live in the graph model. Their creation and removal can leave the
-    // upstream layout unchanged, so flush any edit its callback did not save.
-    if (pending_link_save_) {
+    // A socket or link edit can leave the layout unchanged. Flush it before
+    // the host's next tick even if the layout callback did not fire.
+    if (pending_graph_save_) {
+        ui_trace::Scope save("ui.graph_save");
         storage_->save(tree_->serialize());
-        pending_link_save_ = false;
+        pending_graph_save_ = false;
     }
 
-    // None
-    // io.ConfigFlags = ImGuiConfigFlags_None;
+    if (external) {
+        tree_->SetDirty(false);
+        return true;
+    }
+    ui_trace::Scope execute("ui.graph_execute");
     execute_tree(nullptr);
 
     return true;

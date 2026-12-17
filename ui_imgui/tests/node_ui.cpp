@@ -28,6 +28,24 @@ using namespace Ruzino;
 
 namespace ed = Ruzino::ax::NodeEditor;
 
+// A host diagnostic on a required node must survive a dirty frame. A second
+// local execution would overwrite it with the result of the print node.
+struct ExecutionProbe final : NodeGraphExecution {
+    Node* target = nullptr;
+    bool sync_seen = false;
+    bool draw_header() override
+    {
+        return target != nullptr;
+    }
+    void sync_nodes(NodeTree& tree) override
+    {
+        sync_seen = ed::GetCurrentEditor() != nullptr;
+        target->execution_failed = "Upstream graph failed";
+        tree.SetDirty();
+    }
+    void request_run() override {}
+};
+
 class Widget : public IWidget {
    public:
     explicit Widget(const char* title) : title(title)
@@ -138,7 +156,10 @@ int main()
         FileBasedNodeWidgetSettings widget_desc;
         widget_desc.system = system_;
         system_->set_node_tree_executor(create_node_tree_executor({}));
-        widget_desc.json_path = "testtest.json";
+        std::filesystem::create_directories("test_output/node_ui");
+        widget_desc.json_path = "test_output/node_ui/graph.json";
+        auto host = std::make_shared<ExecutionProbe>();
+        widget_desc.execution = host;
         LinkId test_link = 0;
         bool deletion_queued = false;
         const auto saved_link_exists = [&] {
@@ -212,6 +233,8 @@ int main()
                 if (shared_editor_seen && test_link && saved_link_exists())
                     deletion_queued = ed::DeleteLink(test_link);
             }
+            if (frame_count == 80 && runtime_nodes.size() == 3)
+                host->target = runtime_nodes[2];
             if (frame_count > 100) {
                 window->close();
             }
@@ -233,12 +256,16 @@ int main()
         const bool link_removal_saved = deletion_queued &&
                                         !tree->find_link(test_link) &&
                                         !saved_link_exists();
-        runtime_population_ok &= link_removal_saved;
+        const bool host_ok = host->sync_seen && all_still_alive &&
+                             !tree->GetDirty() && host->target &&
+                             host->target->execution_failed == "Upstream graph failed";
+        runtime_population_ok &= link_removal_saved && host_ok;
         std::cout << "[phase1] runtime_nodes=" << runtime_nodes.size()
                   << " alive=" << all_still_alive
                   << " unknown_id_rejected=" << unknown_id_rejected
                   << " shared_editor=" << shared_editor_seen
                   << " link_removal_saved=" << link_removal_saved
+                  << " external_execution=" << host_ok
                   << (runtime_population_ok ? "  [OK]" : "  [FAIL]")
                   << std::endl;
     }
