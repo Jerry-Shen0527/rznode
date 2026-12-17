@@ -352,11 +352,11 @@ class Decl : public SocketDeclaration {
     }
 
     // Only add the min field if the type has_min
-    std::conditional_t<HasMin, T, std::monostate> soft_min;
+    std::conditional_t<HasMin, T, std::monostate> soft_min{};
     // Only add the max field if the type has_max
-    std::conditional_t<HasMax, T, std::monostate> soft_max;
+    std::conditional_t<HasMax, T, std::monostate> soft_max{};
     // Only add the default field if the type has_default
-    std::conditional_t<HasDefault, T, std::monostate> default_value;
+    std::conditional_t<HasDefault, T, std::monostate> default_value{};
 
     bool optional = false;
 };
@@ -588,6 +588,9 @@ struct NODES_CORE_API NodeTypeInfo {
     bool ALWAYS_REQUIRED = false;
     bool ALWAYS_DIRTY = false;
     bool INVISIBLE = false;
+    // Opt in only for reentrant CPU functions over private input/output slots.
+    // No graph mutation, global payload, shared state, device or UI access.
+    bool PARALLEL_SAFE = false;
 
     NodeDeclaration static_declaration;
 

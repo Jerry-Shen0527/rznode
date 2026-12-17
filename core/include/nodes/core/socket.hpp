@@ -18,6 +18,9 @@ enum class PinKind { Output, Input };
 using SocketType = entt::meta_type;
 
 struct NODES_CORE_API NodeSocket {
+    // Serialized IDs and allocator addresses can both be reused on reload.
+    static uint64_t next_instance();
+    uint64_t instance = next_instance();
     char identifier[64];
     char ui_name[64];
 

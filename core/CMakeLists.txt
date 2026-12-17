@@ -6,6 +6,13 @@ RUZINO_ADD_LIB(
     PYTHON_WRAP_DIR python
 )
 
+# Use the SDK's existing worker pool, with a serial standalone build fallback.
+option(RZNODE_USE_TBB "Parallel execution of explicitly safe CPU nodes" ON)
+if(RZNODE_USE_TBB AND TARGET TBB::tbb)
+    target_link_libraries(nodes_core PRIVATE TBB::tbb)
+    target_compile_definitions(nodes_core PRIVATE RZNODE_USE_TBB=1)
+endif()
+
 # Install nodes headers
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/include/nodes
     DESTINATION include/nodes

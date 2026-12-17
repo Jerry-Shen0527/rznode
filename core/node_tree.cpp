@@ -2,6 +2,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <atomic>
 #include <iostream>
 #include <set>
 #include <sstream>
@@ -49,8 +50,8 @@ NodeTreeDescriptor::NodeTreeDescriptor()
                 group_storage.executor->prepare_tree(subtree);
 
                 auto [input_node, output_node] = [subtree]() {
-                    Node* input_node;
-                    Node* output_node;
+                    Node* input_node = nullptr;
+                    Node* output_node = nullptr;
                     for (auto& node : subtree->nodes) {
                         {
                             if (node->typeinfo->id_name ==
@@ -66,9 +67,15 @@ NodeTreeDescriptor::NodeTreeDescriptor()
                     }
                     return std::make_pair(input_node, output_node);
                 }();
-                auto output_sockets = input_node->get_outputs();
-
-                assert(input_group.size() == output_sockets.size() - 1);
+                if (!input_node || !output_node) {
+                    params.set_error("Incomplete node group boundary");
+                    return false;
+                }
+                const auto& output_sockets = input_node->get_outputs();
+                if (input_group.size() + 1 != output_sockets.size()) {
+                    params.set_error("Mismatched node group inputs");
+                    return false;
+                }
 
                 for (int i = 0; i < input_group.size(); i++) {
                     if (input_group[i]) {
@@ -148,6 +155,16 @@ NodeTreeDescriptor& NodeTreeDescriptor::add_socket_group_syncronization(
 {
     socket_group_syncronization.push_back(sync);
     return *this;
+}
+
+std::vector<std::string> NodeTreeDescriptor::node_types() const
+{
+    std::vector<std::string> names;
+    for (const auto& [name, info] : node_registry) {
+        if (!info.INVISIBLE)
+            names.push_back(name);
+    }
+    return names;
 }
 
 NodeTypeInfo* NodeTreeDescriptor::get_node_type(const std::string& name)
@@ -319,6 +336,8 @@ std::string NodeTree::print_tree_structure() const
 
 void NodeTree::clear()
 {
+    invalidate_topology();
+    has_available_link_cycle = false;
     links.clear();
     sockets.clear();
     nodes.clear();
@@ -437,6 +456,7 @@ NodeTree& NodeTree::merge(NodeTree&& other)
 {
     auto max_used_id = get_max_used_id();
 
+    invalidate_topology();
     other.add_base_id(max_used_id);
 
     for (auto& node : other.nodes) {
@@ -464,6 +484,7 @@ NodeTree& NodeTree::merge(NodeTree&& other)
         sockets.end(),
         std::make_move_iterator(other.sockets.begin()),
         std::make_move_iterator(other.sockets.end()));
+    other.clear();  // Invalidate the moved-from tree's cached plan, too.
     ensure_topology_cache();
     return *this;
 }
@@ -535,6 +556,8 @@ static Node* create_group_node_out(NodeTree* tree)
 
 NodeGroup* NodeTree::group_up(std::vector<Node*> nodes_to_group)
 {
+    ensure_topology_cache();
+    invalidate_topology();
     auto sockets_to_group = std::set<NodeSocket*>();
 
     for (auto& node : nodes_to_group) {
@@ -578,6 +601,7 @@ NodeGroup* NodeTree::group_up(std::vector<Node*> nodes_to_group)
     group_node->group_in = create_group_node_in(group_node->sub_tree.get());
     group_node->group_out = create_group_node_out(group_node->sub_tree.get());
 
+    group_node->sub_tree->invalidate_topology();
     group_node->sub_tree->ensure_topology_cache();
 
     // find the group upstream, i.e. any links that is connected to the
@@ -795,6 +819,12 @@ NodeLink* NodeTree::add_link(
 {
     SetDirty(true);
 
+    if (!fromsock || !tosock || !fromsock->node || !tosock->node ||
+        fromsock->node->tree_ != this || tosock->node->tree_ != this ||
+        fromsock->in_out == tosock->in_out ||
+        (fromsock->is_placeholder() && tosock->is_placeholder())) {
+        throw std::invalid_argument("Invalid node link endpoints");
+    }
     auto fromnode = fromsock->node;
     auto tonode = tosock->node;
 
@@ -845,7 +875,14 @@ NodeLink* NodeTree::add_link(
         link->to_node = tonode;
         link->to_sock = tosock;
         bare_ptr = link.get();
+        invalidate_topology();
         links.push_back(std::move(link));
+        // Deferred batches still need up-to-date occupancy and adjacency
+        // (including when a subsequent insert fails).
+        fromsock->directly_linked_links.push_back(bare_ptr);
+        fromsock->directly_linked_sockets.push_back(tosock);
+        tosock->directly_linked_links.push_back(bare_ptr);
+        tosock->directly_linked_sockets.push_back(fromsock);
     }
     else if (descriptor_->can_convert(fromsock->type_info, tosock->type_info)) {
         std::string conversion_node_name;
@@ -916,29 +953,29 @@ void NodeTree::delete_link(
         return link->ID == linkId;
     });
     if (link != links.end()) {
+        invalidate_topology();
+        // Detach both physical edges before deleting group sockets. Deferred
+        // edits must never expose a stale link or a freed conversion socket.
+        auto from_id = (*link)->get_logical_from_socket()->ID;
+        auto to_id = (*link)->get_logical_to_socket()->ID;
+        auto detach = [](NodeLink* edge) {
+            std::erase(edge->from_sock->directly_linked_links, edge);
+            std::erase(edge->to_sock->directly_linked_links, edge);
+            std::erase(edge->from_sock->directly_linked_sockets, edge->to_sock);
+            std::erase(edge->to_sock->directly_linked_sockets, edge->from_sock);
+        };
+        detach(link->get());
+        if ((*link)->nextLink)
+            detach((*link)->nextLink);
         if (remove_from_group) {
-            auto socket_to_remove = (*link)->get_logical_from_socket();
-            auto group = socket_to_remove->socket_group;
-
-            if (group) {
-                auto other_node = group->node;
-
-                if (socket_to_remove->directly_linked_links.size() == 1) {
-                    other_node->group_remove_socket(
-                        group->identifier,
-                        socket_to_remove->identifier,
-                        PinKind::Output);
-                }
-            }
-            socket_to_remove = (*link)->get_logical_to_socket();
-            group = socket_to_remove->socket_group;
-            if (group) {
-                auto other_node = group->node;
-                if (socket_to_remove->directly_linked_links.size() == 1) {
-                    other_node->group_remove_socket(
-                        group->identifier,
-                        socket_to_remove->identifier,
-                        PinKind::Input);
+            for (auto id : {from_id, to_id}) {
+                auto* socket = find_pin(id);
+                if (socket && socket->socket_group &&
+                    socket->directly_linked_links.empty()) {
+                    const auto name = std::string(socket->identifier);
+                    socket->node->group_remove_socket(
+                        socket->socket_group->identifier, name.c_str(),
+                        socket->in_out);
                 }
             }
         }
@@ -1005,19 +1042,38 @@ void NodeTree::delete_node(NodeId nodeId, bool allow_repeat_delete)
         if (paired)
             paired->paired_node = nullptr;
 
-        for (auto& socket : node->get_inputs()) {
-            delete_socket(socket->ID, true);  // iterator may be invalidated
+        // Removing a link may refresh a synchronized group and invalidate
+        // both the socket vectors and their iterators.
+        std::vector<SocketID> ids;
+        for (auto* socket : node->get_inputs())
+            ids.push_back(socket->ID);
+        for (auto* socket : node->get_outputs())
+            ids.push_back(socket->ID);
+        // Delete edges while all remaining node sockets are still alive.
+        for (auto id : ids) {
+            auto* socket = find_pin(id);
+            if (!socket)
+                continue;
+            std::vector<LinkId> edges;
+            for (auto* edge : socket->directly_linked_links)
+                edges.push_back(edge->ID);
+            for (auto edge : edges)
+                delete_link(edge, false, true);
         }
-
-        for (auto& socket : node->get_outputs()) {
-            delete_socket(socket->ID, true);
-        }
+        std::erase_if(sockets, [node](const auto& socket) {
+            return socket->node == node;
+        });
 
         auto new_iter =
             std::find_if(nodes.begin(), nodes.end(), [nodeId](auto&& node) {
                 return node->ID == nodeId;
             });
 
+        // Deleting either physical edge also removes its automatic
+        // conversion node. It may be the node we were asked to remove.
+        if (new_iter == nodes.end())
+            return;
+        invalidate_topology();
         nodes.erase(new_iter);
 
         spdlog::info("Node deleted successfully");
@@ -1073,41 +1129,6 @@ bool NodeTree::can_create_direct_link(NodeSocket* socket1, NodeSocket* socket2)
 bool NodeTree::can_create_convert_link(NodeSocket* out, NodeSocket* in)
 {
     return descriptor_->can_convert(out->type_info, in->type_info);
-}
-
-void NodeTree::delete_socket(SocketID socketId, bool force_group_delete)
-{
-    auto id =
-        std::find_if(sockets.begin(), sockets.end(), [socketId](auto&& socket) {
-            return socket->ID == socketId;
-        });
-
-    if (id == sockets.end()) {
-        return;
-        // throw std::runtime_error("Socket not found when deleting.");
-    }
-
-    bool socket_in_group = (*id)->socket_group != nullptr;
-
-    // Remove the links connected to the socket
-    // When deleting socket, we should trigger group cleanup for connected
-    // sockets
-    auto& directly_connect_links = (*id)->directly_linked_links;
-
-    // Make a copy since delete_link may modify the directly_linked_links vector
-    std::vector<NodeLink*> links_to_delete(
-        directly_connect_links.begin(), directly_connect_links.end());
-
-    for (auto& link : links_to_delete) {
-        // Pass true for remove_from_group to trigger socket group cleanup on
-        // the other end
-        delete_link(link->ID, false, true);
-    }
-
-    if (force_group_delete || !socket_in_group)
-        if (id != sockets.end()) {
-            sockets.erase(id);
-        }
 }
 
 void NodeTree::update_directly_linked_links_and_sockets()
@@ -1321,11 +1342,24 @@ static void update_toposort_(
         throw std::runtime_error("Toposort failed");
 }
 
+void NodeTree::invalidate_topology()
+{
+    topology_revision_ = 0;
+    if (parent_node && parent_node->tree_ != this)
+        parent_node->tree_->invalidate_topology();
+}
+
 void NodeTree::ensure_topology_cache()
 {
+    if (topology_revision_ && toposort_left_to_right.size() == nodes.size() &&
+        input_sockets.size() + output_sockets.size() == sockets.size())
+        return;
     update_socket_vectors_and_owner_node();
     update_directly_linked_links_and_sockets();
     update_toposort();
+    // Unique across graph lifetimes, including allocator address reuse.
+    static std::atomic<uint64_t> next{ 1 };
+    topology_revision_ = next.fetch_add(1, std::memory_order_relaxed);
 }
 
 NodeLink* NodeTree::add_link(
@@ -1417,11 +1451,10 @@ void NodeTree::deserialize(const std::string& str)
                 if (descriptor_->get_node_type(id_name.c_str()))
                     node = std::make_unique<Node>(this, id, id_name.c_str());
             }
-            if (!storage_info.empty())
-                node->storage_info = storage_info;
-
             if (!node || !node->valid())
                 continue;
+            if (!storage_info.empty())
+                node->storage_info = storage_info;
 
             node->deserialize(node_json);
             nodes.push_back(std::move(node));
@@ -1438,7 +1471,7 @@ void NodeTree::deserialize(const std::string& str)
     for (auto&& link_json : value["links_info"]) {
         add_link(
             link_json["StartPinID"].get<unsigned>(),
-            link_json["EndPinID"].get<unsigned>());
+            link_json["EndPinID"].get<unsigned>(), false);
     }
 
     ensure_topology_cache();

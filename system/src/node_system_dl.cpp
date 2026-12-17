@@ -193,6 +193,11 @@ bool NodeDynamicLoadingSystem::load_configuration(
                     spdlog::info("{} is always dirty.", func_name_str.c_str());
                 }
 
+                const auto parallel_safe =
+                    library_map[key]->template getFunction<bool()>(
+                        "node_parallel_safe_" + func_name_str);
+                new_node.PARALLEL_SAFE = parallel_safe && parallel_safe();
+
                 new_node.set_declare_function(node_declare);
                 new_node.set_execution_function(node_execution);
 

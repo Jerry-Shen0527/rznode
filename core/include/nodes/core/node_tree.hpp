@@ -36,6 +36,7 @@ class NODES_CORE_API NodeTreeDescriptor {
         const std::string& conversion_name);
 
     virtual NodeTypeInfo* get_node_type(const std::string& name);
+    std::vector<std::string> node_types() const;
 
     static std::string conversion_node_name(SocketType from, SocketType to);
     bool can_convert(SocketType from, SocketType to) const;
@@ -109,7 +110,7 @@ class NODES_CORE_API NodeTree {
     std::vector<std::unique_ptr<Node>> nodes;
     std::vector<std::unique_ptr<NodeSocket>> sockets;
 
-    bool has_available_link_cycle;
+    bool has_available_link_cycle = false;
 
     unsigned input_socket_id(NodeSocket* socket);
     unsigned output_socket_id(NodeSocket* socket);
@@ -154,7 +155,11 @@ class NODES_CORE_API NodeTree {
 
     void update_toposort();
 
+    // Call invalidate_topology after direct edits to the public graph vectors.
+    // Normal mutation APIs do this automatically. Independent of UI dirty_.
+    void invalidate_topology();
     void ensure_topology_cache();
+    uint64_t topology_revision() const { return topology_revision_; }
 
     NodeLink* add_link(
         Node* fromnode,
@@ -206,8 +211,6 @@ class NODES_CORE_API NodeTree {
    private:
     const std::shared_ptr<NodeTreeDescriptor> descriptor_;
 
-    void delete_socket(SocketID socketId, bool force_group_delete = true);
-
     void update_directly_linked_links_and_sockets();
 
     unsigned get_max_used_id();
@@ -233,6 +236,7 @@ class NODES_CORE_API NodeTree {
 
    private:
     bool dirty_ = true;
+    uint64_t topology_revision_ = 0;
 };
 
 RUZINO_NAMESPACE_CLOSE_SCOPE

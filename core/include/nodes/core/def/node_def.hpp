@@ -105,3 +105,17 @@
     }
 
 #endif
+// Explicitly opt a reentrant CPU node into concurrent execution.
+#ifndef CGHW_STUDENT_NAME
+#define NODE_DECLARATION_PARALLEL_SAFE(name)      \
+    RUZINO_EXPORT bool node_parallel_safe_##name() \
+    {                                             \
+        return true;                              \
+    }
+#else
+#define NODE_DECLARATION_PARALLEL_SAFE(name)                                 \
+    RUZINO_EXPORT bool PASTE(node_parallel_safe_##name##_, CGHW_STUDENT_NAME)() \
+    {                                                                        \
+        return true;                                                         \
+    }
+#endif

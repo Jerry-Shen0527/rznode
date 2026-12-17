@@ -1,5 +1,9 @@
 #include <spdlog/spdlog.h>
 
+#include <atomic>
+#include <cstring>
+#include <vector>
+
 #include "nodes/core/api.h"
 #include "nodes/core/api.hpp"
 #include "nodes/core/io/json.hpp"
@@ -11,6 +15,12 @@ RUZINO_NAMESPACE_OPEN_SCOPE
 
 extern std::map<std::string, NodeTypeInfo*> conversion_node_registry;
 
+uint64_t NodeSocket::next_instance()
+{
+    static std::atomic<uint64_t> serial{ 1 };
+    return serial.fetch_add(1, std::memory_order_relaxed);
+}
+
 bool NodeSocket::is_placeholder() const
 {
     return !socket_group_identifier.empty() && socket_group->runtime_dynamic &&
@@ -21,22 +31,24 @@ bool NodeSocket::is_placeholder() const
 // embeds the USD version (e.g. pxrInternal_v0_26_8__pxrReserved__), so an
 // exact match against a hardcoded namespace breaks on every SDK bump —
 // match on the type-name suffix instead, which is version-stable.
-static bool is_vec2(const SocketType& type)
+// Gf/GLM and core vectors are distinct EnTT types. Only copy components
+// from a known packed layout, never dereference a cast to a core Vec.
+static size_t packed_float_count(const NodeSocket& socket)
 {
+    const auto& type = socket.type_info;
+    if (!type || socket.dataField.value.type().info() != type.info())
+        return 0;
     const std::string_view name = type.info().name();
-    return name.ends_with("::GfVec2f") || name.ends_with("glm::vec<2,float,0>");
-}
-
-static bool is_vec3(const SocketType& type)
-{
-    const std::string_view name = type.info().name();
-    return name.ends_with("::GfVec3f") || name.ends_with("glm::vec<3,float,0>");
-}
-
-static bool is_vec4(const SocketType& type)
-{
-    const std::string_view name = type.info().name();
-    return name.ends_with("::GfVec4f") || name.ends_with("glm::vec<4,float,0>");
+    if (type.size_of() == 2 * sizeof(float) &&
+        (name.ends_with("::GfVec2f") || name.ends_with("glm::vec<2,float,0>")))
+        return 2;
+    if (type.size_of() == 3 * sizeof(float) &&
+        (name.ends_with("::GfVec3f") || name.ends_with("glm::vec<3,float,0>")))
+        return 3;
+    if (type.size_of() == 4 * sizeof(float) &&
+        (name.ends_with("::GfVec4f") || name.ends_with("glm::vec<4,float,0>")))
+        return 4;
+    return 0;
 }
 
 void NodeSocket::Serialize(nlohmann::json& value)
@@ -92,17 +104,14 @@ void NodeSocket::Serialize(nlohmann::json& value)
                 break;
 
             default:
-                if (is_vec2(type_info)) {
-                    auto vec = default_value_typed_force<Vec2f&>();
-                    socket["value"] = { vec[0], vec[1] };
-                }
-                else if (is_vec3(type_info)) {
-                    auto vec = default_value_typed_force<Vec3f&>();
-                    socket["value"] = { vec[0], vec[1], vec[2] };
-                }
-                else if (is_vec4(type_info)) {
-                    auto vec = default_value_typed_force<Vec4f&>();
-                    socket["value"] = { vec[0], vec[1], vec[2], vec[3] };
+                if (auto count = packed_float_count(*this)) {
+                    float components[4];
+                    std::memcpy(
+                        components,
+                        dataField.value.base().data(),
+                        count * sizeof(float));
+                    socket["value"] = std::vector<float>(
+                        components, components + count);
                 }
                 else
                     spdlog::error(
@@ -168,22 +177,24 @@ void NodeSocket::DeserializeValue(const nlohmann::json& value)
                     break;
 
                 default:
-                    if (is_vec2(type_info)) {
-                        default_value_typed_force<Vec2f&>() =
-                            Vec2f(value["value"][0], value["value"][1]);
-                    }
-                    else if (is_vec3(type_info)) {
-                        default_value_typed_force<Vec3f&>() = Vec3f(
-                            value["value"][0],
-                            value["value"][1],
-                            value["value"][2]);
-                    }
-                    else if (is_vec4(type_info)) {
-                        default_value_typed_force<Vec4f&>() = Vec4f(
-                            value["value"][0],
-                            value["value"][1],
-                            value["value"][2],
-                            value["value"][3]);
+                    if (auto count = packed_float_count(*this)) {
+                        const auto& saved = value["value"];
+                        if (!saved.is_array() || saved.size() != count)
+                            break;
+                        float components[4];
+                        for (size_t i = 0; i < count; ++i) {
+                            if (!saved[i].is_number())
+                                return;
+                            components[i] = saved[i].get<float>();
+                        }
+                        // EnTT exposes base() as const even on mutable
+                        // meta_any. Only write to an owned socket default.
+                        const auto& storage = dataField.value.base();
+                        if (storage.owner())
+                            std::memcpy(
+                                const_cast<void*>(storage.data()),
+                                components,
+                                count * sizeof(float));
                     }
                     else
                         spdlog::error(

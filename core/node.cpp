@@ -422,6 +422,7 @@ NodeSocket* Node::add_socket(
 
     register_socket_to_node(socket, in_out);
 
+    tree_->invalidate_topology();
     tree_->sockets.emplace_back(socket);
     return socket;
 }
@@ -601,6 +602,7 @@ void Node::out_date_sockets(
 
 void Node::refresh_node()
 {
+    tree_->invalidate_topology();
     auto ntype = typeinfo;
 
     auto& node_decl = ntype->static_declaration;

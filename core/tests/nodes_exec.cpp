@@ -66,6 +66,9 @@ TEST_F(NodeExecTest, NodeExecSimple)
     auto b = add_node->get_input_socket("b");
     executor->sync_node_from_external_storage(a, 1);
     executor->sync_node_from_external_storage(b, 2);
+    ASSERT_THROW(
+        executor->sync_node_from_external_storage(a, 1.0f),
+        std::invalid_argument);
 
     executor->execute_tree(tree.get());
 
@@ -161,7 +164,15 @@ TEST_F(NodeExecTest, NodeExecWithLinkAndNodeGroup)
     executor->sync_node_to_external_storage(
         add_node_2->get_output_socket("result"), value_out);
 
-    std::cout << value_out.cast<int>() << std::endl;
+    ASSERT_TRUE(value_out);
+    EXPECT_EQ(value_out.cast<int>(), 5);
+    executor->prepare_tree(tree.get());
+    executor->sync_node_from_external_storage(input_0_a, 4);
+    executor->execute_tree(tree.get());
+    executor->sync_node_to_external_storage(
+        add_node_2->get_output_socket("result"), value_out);
+    ASSERT_TRUE(value_out);
+    EXPECT_EQ(value_out.cast<int>(), 8);
 }
 
 TEST_F(NodeExecTest, CacheTest)
@@ -615,4 +626,235 @@ TEST_F(NodeExecTest, ReconnectUsesNewUpstreamData)
     ASSERT_EQ(down3_result, 66);
 
     std::cout << "\n=== Test Complete ===" << std::endl;
+}
+
+// Regression coverage for the compiled plan and cache publication contract.
+TEST_F(NodeExecTest, DeferredLinksAndPlanInvalidation)
+{
+    auto a = tree->add_node("add");
+    auto b = tree->add_node("add");
+    auto c = tree->add_node("add");
+    auto* dest = b->get_input_socket("b");
+    auto* link =
+        tree->add_link(a->get_output_socket("result"), dest, false, false);
+    EXPECT_THROW(
+        tree->add_link(c->get_output_socket("result"), dest, false, false),
+        std::runtime_error);
+    EagerNodeTreeExecutor executor;
+    executor.prepare_tree(tree.get(), b);
+    executor.sync_node_from_external_storage(a->get_input_socket("a"), 2);
+    executor.sync_node_from_external_storage(b->get_input_socket("a"), 4);
+    executor.execute_tree(tree.get());
+    entt::meta_any value;
+    executor.sync_node_to_external_storage(
+        b->get_output_socket("result"), value);
+    ASSERT_EQ(value.cast<int>(), 7);
+    executor.execute(tree.get(), b);
+    EXPECT_TRUE(executor.last_stats().reused_plan);
+    EXPECT_EQ(executor.last_stats().cached, 2);
+    tree->delete_link(link, false);
+    EXPECT_TRUE(dest->directly_linked_sockets.empty());
+    EXPECT_THROW(executor.execute_tree(tree.get()), std::logic_error);
+    executor.execute(tree.get(), b);
+    EXPECT_FALSE(executor.last_stats().reused_plan);
+    executor.sync_node_to_external_storage(
+        b->get_output_socket("result"), value);
+    EXPECT_EQ(value.cast<int>(), 5);
+    tree->add_link(a->get_output_socket("result"), dest);
+    auto cycle = tree->add_link(
+        b->get_output_socket("result"), a->get_input_socket("a"));
+    executor.execute(tree.get(), b);
+    EXPECT_TRUE(executor.last_stats().cycle);
+    EXPECT_FALSE(b->execution_failed.empty());
+    executor.sync_node_to_external_storage(
+        b->get_output_socket("result"), value);
+    EXPECT_FALSE(value);
+    tree->delete_link(cycle);
+    EXPECT_NO_THROW(executor.prepare_tree(tree.get(), b));
+}
+
+TEST_F(NodeExecTest, FailureDoesNotPublishOldValues)
+{
+    NodeTypeInfo type("checked");
+    type.set_declare_function([](NodeDeclarationBuilder& b) {
+        b.add_input<int>("x").default_val(1);
+        b.add_output<int>("y");
+    });
+    type.set_execution_function([](ExeParams p) {
+        const int x = p.get_input<int>("x");
+        if (x < 0)
+            throw std::runtime_error("negative");
+        p.set_output("y", x);
+        return x != 0;
+    });
+    tree->get_descriptor()->register_node(type);
+    auto* first = tree->add_node("checked");
+    auto* last = tree->add_node("add");
+    tree->add_link(first->get_output_socket("y"), last->get_input_socket("a"));
+    EagerNodeTreeExecutor executor;
+    entt::meta_any value;
+    for (int x : { 2, 0, -1, 2 }) {
+        executor.prepare_tree(tree.get());
+        executor.sync_node_from_external_storage(
+            first->get_input_socket("x"), x);
+        executor.execute_tree(tree.get());
+        executor.sync_node_to_external_storage(
+            last->get_output_socket("result"), value);
+        if (x > 0) {
+            ASSERT_TRUE(value);
+            EXPECT_EQ(value.cast<int>(), x + 1);
+        }
+        else {
+            EXPECT_FALSE(value);
+            EXPECT_TRUE(last->MISSING_INPUT);
+            EXPECT_FALSE(first->execution_failed.empty());
+            EXPECT_EQ(
+                executor.get_socket_value(first->get_output_socket("y")),
+                nullptr);
+        }
+    }
+}
+
+TEST_F(NodeExecTest, ParallelFanOutJoinAndSerialObserver)
+{
+    NodeTypeInfo type("pure");
+    type.PARALLEL_SAFE = true;
+    type.set_declare_function([](NodeDeclarationBuilder& b) {
+        b.add_input<int>("x").default_val(1);
+        b.add_output<int>("y");
+    });
+    type.set_execution_function([](ExeParams p) {
+        p.set_output("y", p.get_input<int>("x") + 1);
+        return true;
+    });
+    tree->get_descriptor()->register_node(type);
+    auto* root = tree->add_node("pure");
+    auto* a = tree->add_node("pure");
+    auto* b = tree->add_node("pure");
+    auto* join = tree->add_node("add");
+    for (auto* child : { a, b })
+        tree->add_link(
+            root->get_output_socket("y"), child->get_input_socket("x"));
+    tree->add_link(a->get_output_socket("y"), join->get_input_socket("a"));
+    tree->add_link(b->get_output_socket("y"), join->get_input_socket("b"));
+    EagerNodeTreeExecutor executor;
+    for (int i = 1; i <= 100; ++i) {
+        executor.set_parallelism(i % 2 ? 1 : 4);
+        executor.prepare_tree(tree.get());
+        executor.sync_node_from_external_storage(
+            root->get_input_socket("x"), i);
+        executor.execute_tree(tree.get());
+        EXPECT_EQ(
+            executor.last_stats().parallel_batches,
+            executor.supports_parallelism() && i % 2 == 0 ? 1u : 0u);
+        entt::meta_any value;
+        executor.sync_node_to_external_storage(
+            join->get_output_socket("result"), value);
+        ASSERT_EQ(value.cast<int>(), (i + 2) * 2);
+    }
+    std::vector<Node*> observed;
+    executor.prepare_tree(tree.get());
+    executor.execute_observed(
+        tree.get(), [&](Node* node, bool ok, bool cached, double) {
+            EXPECT_TRUE(ok);
+            EXPECT_TRUE(cached);
+            observed.push_back(node);
+        });
+    EXPECT_EQ(observed, tree->get_toposort_left_to_right());
+    EXPECT_EQ(executor.last_stats().parallel_batches, 0);
+}
+
+TEST_F(NodeExecTest, NamedFrameHistoryIsPrivateAndOneFrameLate)
+{
+    struct HistoryExecutor : EagerNodeTreeExecutor {
+        HistoryExecutor()
+        {
+            frame_history = true;
+        }
+    } first, second;
+
+    NodeTypeInfo writer("storage_in"), reader("storage_out");
+    writer.set_declare_function([](NodeDeclarationBuilder& b) {
+        b.add_input<std::string>("Name").default_val("test");
+        b.add_input<entt::meta_any>("storage");
+    });
+    reader.set_declare_function([](NodeDeclarationBuilder& b) {
+        b.add_input<std::string>("Name").default_val("test");
+        b.add_output<entt::meta_any>("storage");
+    });
+    tree->get_descriptor()->register_node(writer).register_node(reader);
+    auto* producer = tree->add_node("add");
+    auto* sink = tree->add_node("storage_in");
+    auto* source = tree->add_node("storage_out");
+    tree->add_link(
+        producer->get_output_socket("result"),
+        sink->get_input_socket("storage"));
+    auto run = [&](HistoryExecutor& exec, int x) {
+        exec.prepare_tree(tree.get(), source);
+        exec.sync_node_from_external_storage(
+            producer->get_input_socket("a"), x);
+        exec.execute_tree(tree.get());
+        entt::meta_any value;
+        exec.sync_node_to_external_storage(
+            source->get_output_socket("storage"), value);
+        return value;
+    };
+    EXPECT_FALSE(run(first, 1));
+    EXPECT_FALSE(run(second, 10));
+    auto a = run(first, 2);
+    auto b = run(second, 20);
+    ASSERT_TRUE(a);
+    ASSERT_TRUE(b);
+    EXPECT_EQ(a.cast<int>(), 2);
+    EXPECT_EQ(b.cast<int>(), 11);
+
+    tree->delete_node(sink);
+    auto* replacement = tree->add_node("storage_in");
+    tree->add_link(
+        producer->get_output_socket("result"),
+        replacement->get_input_socket("storage"));
+    EXPECT_FALSE(run(first, 3));
+    EXPECT_EQ(run(first, 4).cast<int>(), 4);
+    auto* conflict = tree->add_node("storage_in");
+    tree->add_link(
+        producer->get_output_socket("result"),
+        conflict->get_input_socket("storage"));
+    EXPECT_FALSE(run(first, 5));
+    EXPECT_FALSE(replacement->execution_failed.empty());
+    EXPECT_FALSE(conflict->execution_failed.empty());
+    tree->delete_node(conflict);
+    EXPECT_FALSE(run(first, 6));
+    EXPECT_EQ(run(first, 7).cast<int>(), 7);
+}
+
+TEST_F(NodeExecTest, DeleteAutomaticConversionAndReuseMovedTree)
+{
+    auto descriptor = tree->get_descriptor();
+    descriptor->register_conversion<int, float>([](const int& x, float& y) {
+        y = static_cast<float>(x);
+        return true;
+    });
+    NodeTypeInfo sink("sink");
+    sink.set_declare_function(
+        [](NodeDeclarationBuilder& b) { b.add_input<float>("x"); });
+    descriptor->register_node(sink);
+    auto* from = tree->add_node("add")->get_output_socket("result");
+    auto* to = tree->add_node("sink")->get_input_socket("x");
+    auto* edge = tree->add_link(from, to);
+    ASSERT_NE(edge, nullptr);
+    ASSERT_NE(edge->get_conversion_node(), nullptr);
+    tree->delete_node(edge->get_conversion_node());
+    EXPECT_TRUE(tree->links.empty());
+    EXPECT_TRUE(from->directly_linked_sockets.empty());
+    EXPECT_TRUE(to->directly_linked_sockets.empty());
+
+    auto other = create_node_tree(descriptor);
+    other->add_node("add");
+    EagerNodeTreeExecutor executor;
+    executor.prepare_tree(other.get());
+    tree->merge(std::move(*other));
+    EXPECT_THROW(executor.execute_tree(other.get()), std::logic_error);
+    other->add_node("add");
+    executor.prepare_tree(other.get());
+    EXPECT_EQ(other->get_toposort_left_to_right().size(), 1);
 }
