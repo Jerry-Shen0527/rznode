@@ -322,12 +322,13 @@ function(RUZINO_ADD_LIB LIB_NAME)
         endforeach()
     endif()
 
-    # Copy USD resource directories and files
+    # Unchanged shader library timestamps must survive a C++ relink. The
+    # renderer uses them to invalidate cached programs after source edits.
     foreach(resource_dir ${RUZINO_ADD_LIB_USD_RESOURCE_DIRS})
         get_filename_component(absolute_resource_dir ${resource_dir} ABSOLUTE)
         add_custom_command(
             TARGET ${name} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_directory
+            COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
             ${absolute_resource_dir} ${RUZINO_ADD_LIB_RESOURCE_COPY_TARGET}
             COMMENT "Copying USD resource directory ${absolute_resource_dir} to ${RUZINO_ADD_LIB_RESOURCE_COPY_TARGET}"
         )

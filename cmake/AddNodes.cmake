@@ -3,7 +3,7 @@ include(CMakeParseArguments)
 function(GEN_NODES_JSON TARGET_NAME)
     set(options)
     set(oneValueArgs OUTPUT_JSON USERNAME)
-    set(multiValueArgs NODES_DIRS NODES_FILES CONVERSIONS_DIRS CONVERSIONS_FILES)
+    set(multiValueArgs NODES_DIRS NODES_FILES CONVERSIONS_DIRS CONVERSIONS_FILES MANIFEST_DEPENDS)
     cmake_parse_arguments(GEN_NODES_JSON "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
 
     # Convert each directory path to absolute if it is not already
@@ -71,7 +71,10 @@ function(GEN_NODES_JSON TARGET_NAME)
     add_custom_command(
         OUTPUT ${GEN_NODES_JSON_OUTPUT_JSON}
         COMMAND ${COMMAND_ARGS}
+        # One module can export several nodes. Editing an existing source
+        # does not update the directory timestamp.
         DEPENDS ${ABS_NODES_DIRS} ${ABS_NODES_FILES} ${ABS_CONVERSIONS_DIRS} ${ABS_CONVERSIONS_FILES}
+                ${GEN_NODES_JSON_MANIFEST_DEPENDS} ${RZNODES_DIR}/cmake/nodes_json.py
         COMMENT "Generating JSON file with node and conversion information"
     )
 
@@ -176,6 +179,7 @@ function(add_nodes)
     endif()
 
     GEN_NODES_JSON(${ARG_TARGET_NAME}_json_target
+        MANIFEST_DEPENDS ${ARG_SRC_FILES_IN_DIRS} ${ARG_CONVERSION_IN_DIRS}
         NODES_DIRS ${ARG_SRC_DIRS}
         NODES_FILES ${ARG_SRC_FILES}
         CONVERSIONS_DIRS ${ARG_CONVERSION_DIRS}
