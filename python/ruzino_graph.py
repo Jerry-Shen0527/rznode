@@ -10,17 +10,18 @@ Example:
     add2 = g.createNode("add")
 
     # Connect nodes
-    g.addEdge(add1, "result", add2, "a")
+    g.addEdge(add1, "value", add2, "value")
 
     # Set inputs
-    g.setInput(add1, "a", 5)
-    g.setInput(add1, "b", 3)
+    g.setInput(add1, "value", 5)
+    g.setInput(add1, "value2", 3)
+    g.markOutput(add2, "value")
 
     # Execute
     g.execute()
 
     # Get outputs
-    result = g.getOutput(add2, "result")
+    result = g.getOutput(add2, "value")
     print(f"Result: {result}")
 """
 
@@ -48,7 +49,9 @@ class RuzinoGraph:
         self._executor: Optional[system.NodeTreeExecutor] = None
         self._initialized = False
         self._node_name_counter = {}  # Track node names for auto-naming
-        self._output_marks = []  # Track marked outputs
+        self._output_marks = []
+        # Store IDs instead of borrowed sockets, which can disappear on edits.
+        self._pending_inputs = {}
 
     def _ensure_initialized(self):
         """Ensure the graph system is initialized."""
@@ -118,14 +121,14 @@ class RuzinoGraph:
 
         Args:
             node_type: Type of node to create (e.g., "add", "multiply")
-            properties: Optional dictionary of properties to set on the node
+            properties: Input socket defaults keyed by identifier, serialized with the graph
             name: Optional custom name for the node. If not provided, auto-generates one.
 
         Returns:
             The created node
 
         Example:
-            add_node = g.createNode("add", {"initial_value": 0}, "MyAdder")
+            add_node = g.createNode("add", {"value": 0}, "MyAdder")
         """
         self._ensure_initialized()
 
@@ -141,12 +144,13 @@ class RuzinoGraph:
 
         node.ui_name = name
 
-        # TODO: Apply properties if provided
-        # This would require additional bindings for setting node properties
-        if properties:
-            print(
-                f"Warning: Property setting not yet implemented. Properties ignored: {properties}"
-            )
+        try:
+            for key, value in (properties or {}).items():
+                self.setSocketDefault(node, key, value)
+        except Exception:
+            self._tree.delete_node(node)
+            self._executor.mark_tree_structure_changed()
+            raise
 
         return node
 
@@ -188,14 +192,16 @@ class RuzinoGraph:
         from_sock = from_n.get_output_socket(from_socket)
         to_sock = to_n.get_input_socket(to_socket)
 
-        # Create link
-        link = self._tree.add_link(from_sock, to_sock)
+        # Link occupancy is updated immediately. Defer the global sort to
+        # has_cycle() or prepare_tree() so building a chain stays linear.
+        link = self._tree.add_link(from_sock, to_sock, refresh_topology=False)
         if link is None:
             raise RuntimeError(
                 f"Failed to create link from {from_n.ui_name}.{from_socket} "
                 f"to {to_n.ui_name}.{to_socket}"
             )
 
+        self._executor.notify_node_dirty(to_n)
         return self
 
     def addPass(self, node: core.Node, name: str) -> "RuzinoGraph":
@@ -318,7 +324,7 @@ class RuzinoGraph:
         self, node: Union[core.Node, str], socket_name: str, value: Any
     ) -> "RuzinoGraph":
         """
-        Set an input value on a node.
+        Queue an input for the next execution that schedules this node.
 
         Args:
             node: Target node or node name
@@ -340,9 +346,7 @@ class RuzinoGraph:
         if socket is None:
             raise ValueError(f"Socket '{socket_name}' not found on node '{n.ui_name}'")
 
-        # Convert Python value to meta_any
-        meta_value = core.to_meta_any(value)
-        self._executor.sync_node_from_external_storage(socket, meta_value)
+        self._pending_inputs[n.node_id, socket.identifier] = socket.convert_value(value)
         return self
 
     def setInputs(
@@ -368,15 +372,7 @@ class RuzinoGraph:
         self._ensure_initialized()
 
         for (node, socket_name), value in input_values.items():
-            n = self._resolve_node(node)
-            socket = n.get_input_socket(socket_name)
-            if socket is None:
-                raise ValueError(
-                    f"Socket '{socket_name}' not found on node '{n.ui_name}'"
-                )
-            meta_value = core.to_meta_any(value)
-            self._executor.sync_node_from_external_storage(socket, meta_value)
-
+            self.setInput(node, socket_name, value)
         return self
 
     def setSocketDefault(
@@ -385,9 +381,8 @@ class RuzinoGraph:
         """
         Set the default value of an input socket.
 
-        Unlike setInput() which sets a temporary value for execution,
-        this method sets the socket's default value which gets serialized
-        with the node graph and persists across sessions.
+        Set the serialized default immediately. setInput() only reaches the
+        executor when the node is scheduled and may then update its default.
 
         Args:
             node: Target node or node name
@@ -412,6 +407,7 @@ class RuzinoGraph:
         # Set the default value directly on the socket
         # This will be serialized with the node graph
         socket.set_default_value(value)
+        self._executor.notify_socket_dirty(socket)
         return self
 
     def setSocketDefaults(
@@ -447,26 +443,51 @@ class RuzinoGraph:
         """
         Execute the graph.
 
-        IMPORTANT: This will call prepare_tree() which initializes the executor.
-        All inputs set via setInput() before execute() will be lost!
-        Consider using execute_with_inputs() if you need to set inputs just before execution.
-
-        Args:
-            required_node: Optional node to execute up to. If None, executes entire graph.
-
-        Returns:
-            self for chaining
+        Runs the marked branches together, or the executor's always-required
+        nodes when no outputs are marked. An explicit target takes precedence.
         """
+        return self.prepare_and_execute(required_node=required_node)
+
+    def _prepare(self, input_values, required_node, auto_require_outputs):
         self._ensure_initialized()
-
-        req_node = None
+        if self.has_cycle():
+            self._executor.mark_tree_structure_changed()
+            raise ValueError("Graph contains a cycle")
         if required_node is not None:
-            req_node = self._resolve_node(required_node)
+            targets = [self._resolve_node(required_node)]
+        elif auto_require_outputs:
+            targets = []
+            for mark in self._output_marks:
+                name, sep, socket = mark.rpartition(".")
+                if not sep or not socket:
+                    raise ValueError(f"Expected node.socket, got {mark!r}")
+                targets.append(self._resolve_node(name))
+        else:
+            targets = []
 
-        # Note: execute() calls prepare_tree() which may reset the executor state
-        # Inputs should be set AFTER prepare_tree() but BEFORE execute_tree()
-        self._executor.execute(self._tree, req_node)
-        return self
+        if len(targets) > 1:
+            self._executor.prepare_targets(self._tree, targets)
+        else:
+            self._executor.prepare_tree(self._tree, targets[0] if targets else None)
+
+        # Explicit values override queued ones for this execution. Keep queued
+        # values on branches that were not scheduled for a later run.
+        values = self._pending_inputs.copy()
+        for (ref, key), value in (input_values or {}).items():
+            node = self._resolve_node(ref)
+            socket = node.get_input_socket(key)
+            values[node.node_id, socket.identifier] = socket.convert_value(value)
+
+        applied = set()
+        if values:
+            active = {n.node_id: n for n in self.nodes if n.required}
+            for (node_id, name), value in values.items():
+                if node_id in active:
+                    socket = active[node_id].get_input_socket(name)
+                    self._executor.sync_node_from_external_storage(socket, value)
+                    applied.add((node_id, name))
+                    self._pending_inputs.pop((node_id, name), None)
+        return applied
 
     def prepare_and_execute(
         self,
@@ -498,40 +519,35 @@ class RuzinoGraph:
                 (add2, "value2"): 10
             })
         """
-        self._ensure_initialized()
-
-        req_node = None
-        if required_node is not None:
-            req_node = self._resolve_node(required_node)
-        elif auto_require_outputs and self._output_marks:
-            # For multiple output marks, we need to execute all of them
-            # Currently, prepare_tree only accepts ONE required_node, which will
-            # propagate REQUIRED flag upstream.
-            # For multi-branch graphs with multiple outputs, we have two options:
-            # 1. Execute all nodes (req_node = None, but nodes without ALWAYS_REQUIRED won't run)
-            # 2. Find the "furthest downstream" marked node (best effort)
-            #
-            # We use option 2: pick the last marked output (user should mark them in order)
-            # Note: This may not execute all branches if they don't share common ancestors
-            for mark in reversed(self._output_marks):
-                if isinstance(mark, str) and "." in mark:
-                    node_name = mark.split(".")[0]
-                    node = self.getNode(node_name)
-                    if node:
-                        req_node = node
-                        break  # Use the last marked output node
-
-        # Step 1: Prepare the tree (initializes executor state)
-        self._executor.prepare_tree(self._tree, req_node)
-
-        # Step 2: Set inputs AFTER preparation
-        if input_values:
-            self.setInputs(input_values)
-
-        # Step 3: Execute the tree
+        self._prepare(input_values, required_node, auto_require_outputs)
         self._executor.execute_tree(self._tree)
-
         return self
+
+    def node_types(self):
+        """Return visible type IDs registered by the loaded plugins."""
+        self._ensure_initialized()
+        return self._tree.node_types()
+
+    def has_cycle(self):
+        """Check topology without executing nodes."""
+        self._ensure_initialized()
+        return self._tree.has_cycle()
+
+    def set_parallelism(self, limit: int) -> "RuzinoGraph":
+        """Set CPU worker limit. 0 uses the runtime default, 1 forces serial."""
+        self._ensure_initialized()
+        self._executor.set_parallelism(limit)
+        return self
+
+    def execution_stats(self):
+        """Last pass timings (ms), node counts and execution plan reuse."""
+        self._ensure_initialized()
+        return self._executor.execution_stats()
+
+    def execute_traced(self, input_values=None, required_node=None, *, on_step=None):
+        """Run once and return a JSON-compatible report. on_step must be read-only."""
+        from ruzino_trace import trace_graph
+        return trace_graph(self, input_values, required_node, on_step)
 
     def getOutput(self, node: Union[core.Node, str], socket_name: str) -> Any:
         """
@@ -542,8 +558,7 @@ class RuzinoGraph:
             socket_name: Name of output socket
 
         Returns:
-            The output value. For now, returns a placeholder dict.
-            TODO: Implement proper value extraction once entt_py is built.
+            A Python scalar, or an owning meta_any for complex types.
 
         Example:
             result = g.getOutput(add_node, "result")
@@ -561,21 +576,11 @@ class RuzinoGraph:
         result = core.meta_any()
         self._executor.sync_node_to_external_storage(socket, result)
 
-        # Try to extract the value based on type
-        type_name = result.type_name()
-        if type_name == "int":
-            return result.cast_int()
-        elif type_name == "float":
-            return result.cast_float()
-        elif type_name == "double":
-            return result.cast_double()
-        elif type_name == "bool":
-            return result.cast_bool()
-        elif "string" in type_name.lower() or "basic_string" in type_name.lower():
-            return result.cast_string()
-        else:
-            # Return the raw meta_any for complex types
-            return result
+        # An exact type check avoids treating containers of strings as strings.
+        value = result.simple_value()
+        if isinstance(value, (int, float, bool, str)):
+            return value
+        return result
 
     def getNode(self, name: str) -> Optional[core.Node]:
         """
@@ -635,6 +640,7 @@ class RuzinoGraph:
             self for chaining
         """
         self._ensure_initialized()
+        self._reset_execution()
         self._tree.deserialize(json_str)
         return self
 
@@ -646,10 +652,15 @@ class RuzinoGraph:
             self for chaining
         """
         self._ensure_initialized()
+        self._reset_execution()
         self._tree.clear()
+        return self
+
+    def _reset_execution(self):
+        self._executor.mark_tree_structure_changed()
+        self._pending_inputs.clear()
         self._node_name_counter.clear()
         self._output_marks.clear()
-        return self
 
     def setGlobalParams(self, params: Any) -> "RuzinoGraph":
         """

@@ -205,8 +205,7 @@ def test_complex_graph():
     print("  source(5+3) -> branch1(+10) = 18")
     print("  source(5+3) -> branch2(+21) = 29")
 
-    # For multi-branch graphs, we need to execute to each output separately
-    # since prepare_tree only accepts ONE required_node
+    # Marking both branches schedules their common producer only once.
     inputs = {
         (add1, "value"): 5,
         (add1, "value2"): 3,
@@ -214,12 +213,8 @@ def test_complex_graph():
         (add3, "value2"): 21
     }
 
-    # Execute to branch1
-    g.prepare_and_execute(inputs, required_node=add2)
+    g.prepare_and_execute(inputs)
     result1 = g.getOutput(add2, "value")
-
-    # Execute to branch2
-    g.prepare_and_execute(inputs, required_node=add3)
     result2 = g.getOutput(add3, "value")
 
     print("✓ Executed graph (to each branch)")

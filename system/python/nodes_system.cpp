@@ -1,6 +1,7 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
 
 #include "entt/meta/meta.hpp"
 #include "nodes/core/node.hpp"
@@ -12,6 +13,14 @@
 namespace nb = nanobind;
 using namespace Ruzino;
 
+static EagerNodeTreeExecutor& eager(NodeTreeExecutor& executor)
+{
+    auto* result = dynamic_cast<EagerNodeTreeExecutor*>(&executor);
+    if (!result)
+        throw std::runtime_error("This operation requires the eager executor");
+    return *result;
+}
+
 NB_MODULE(nodes_system_py, m)
 {
     // Import nodes_core_py for NodeTree and other base types
@@ -19,6 +28,54 @@ NB_MODULE(nodes_system_py, m)
 
     // NodeTreeExecutor
     nb::class_<NodeTreeExecutor>(m, "NodeTreeExecutor")
+        .def(
+            "set_parallelism",
+            [](NodeTreeExecutor& exec, unsigned limit) {
+                eager(exec).set_parallelism(limit);
+            },
+            "Maximum workers for safe CPU nodes (0 automatic, 1 serial)")
+        .def("execution_stats", [](NodeTreeExecutor& exec) {
+            const auto& stats = eager(exec).last_stats();
+            nb::dict result;
+            result["prepare_ms"] = stats.prepare_ms;
+            result["execute_ms"] = stats.execute_ms;
+            result["executed"] = stats.executed;
+            result["cached"] = stats.cached;
+            result["cycle"] = stats.cycle;
+            result["parallel_batches"] = stats.parallel_batches;
+            result["reused_plan"] = stats.reused_plan;
+            result["parallel_supported"] = EagerNodeTreeExecutor::supports_parallelism();
+            return result;
+        })
+        .def(
+            "prepare_targets",
+            [](NodeTreeExecutor& exec,
+               NodeTree* tree,
+               const std::vector<Node*>& targets) {
+                eager(exec).prepare_targets(
+                    tree, std::set<Node*>(targets.begin(), targets.end()));
+            })
+        .def(
+            "execute_observed",
+            [](NodeTreeExecutor& exec, NodeTree* tree, nb::callable callback) {
+                eager(exec).execute_observed(
+                    tree,
+                    [&](Node* node, bool success, bool cached, double ms) {
+                        callback(
+                            nb::cast(node, nb::rv_policy::reference),
+                            success,
+                            cached,
+                            ms);
+                    });
+            })
+        .def(
+            "input_available",
+            [](NodeTreeExecutor& exec, NodeSocket* socket) {
+                return eager(exec).input_available(socket);
+            })
+        .def(
+            "mark_tree_structure_changed",
+            &NodeTreeExecutor::mark_tree_structure_changed)
         .def(
             "execute",
             static_cast<void (NodeTreeExecutor::*)(NodeTree*, Node*)>(

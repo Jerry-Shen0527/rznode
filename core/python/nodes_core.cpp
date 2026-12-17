@@ -14,10 +14,49 @@ namespace nb = nanobind;
 
 using namespace Ruzino;
 
+// Same packed plugin vector layouts supported by node_socket.cpp.
+static size_t packed_float_count(SocketType type)
+{
+    if (!type)
+        return 0;
+    const std::string_view name = type.info().name();
+    if (type.size_of() == 2 * sizeof(float) &&
+        (name.ends_with("::GfVec2f") || name.ends_with("glm::vec<2,float,0>")))
+        return 2;
+    if (type.size_of() == 3 * sizeof(float) &&
+        (name.ends_with("::GfVec3f") || name.ends_with("glm::vec<3,float,0>")))
+        return 3;
+    return 0;
+}
+
 NB_MODULE(nodes_core_py, m)
 {
     // Bind entt::meta_any for Python interoperability
     nb::class_<entt::meta_any>(m, "meta_any")
+        .def(
+            "simple_value",
+            [](const entt::meta_any& value) -> nb::object {
+                if (auto p = value.try_cast<bool>())
+                    return nb::cast(*p);
+                if (auto p = value.try_cast<int>())
+                    return nb::cast(*p);
+                if (auto p = value.try_cast<float>())
+                    return nb::cast(*p);
+                if (auto p = value.try_cast<double>())
+                    return nb::cast(*p);
+                if (auto p = value.try_cast<std::string>())
+                    return nb::cast(*p);
+                if (auto p = value.try_cast<Vec2f>())
+                    return nb::make_tuple((*p)[0], (*p)[1]);
+                if (auto p = value.try_cast<Vec3f>())
+                    return nb::make_tuple((*p)[0], (*p)[1], (*p)[2]);
+                if (auto count = packed_float_count(value.type())) {
+                    float data[3]{};
+                    std::memcpy(data, value.base().data(), count * sizeof(float));
+                    return nb::cast(std::vector<float>(data, data + count));
+                }
+                return nb::none();
+            })
         .def(nb::init<>())
         .def(nb::init<int>())
         .def(nb::init<float>())
@@ -57,7 +96,7 @@ NB_MODULE(nodes_core_py, m)
         });
 
     // Helper functions to create meta_any from Python values
-    m.def("to_meta_any", [](const nb::object& obj) -> entt::meta_any {
+    auto convert = [](const nb::object& obj) -> entt::meta_any {
         // Try to convert Python object to appropriate type
         // CRITICAL: Check bool BEFORE int, because in Python bool is a subclass
         // of int!
@@ -96,8 +135,42 @@ NB_MODULE(nodes_core_py, m)
             throw std::runtime_error(
                 "Unsupported type for meta_any conversion");
         }
-    });
+    };
+    m.def("to_meta_any", convert);
 
+    auto socket_value = [convert](const NodeSocket& s, const nb::object& obj) {
+        auto value = convert(obj);
+        auto type = s.type_info;
+        if (!type || type.info() == value.type().info())
+            return value;
+        if (auto p = value.try_cast<int>()) {
+            if (type.info() == entt::type_id<float>())
+                return entt::meta_any{ static_cast<float>(*p) };
+            if (type.info() == entt::type_id<double>())
+                return entt::meta_any{ static_cast<double>(*p) };
+        }
+        if (auto p = value.try_cast<float>()) {
+            if (type.info() == entt::type_id<double>())
+                return entt::meta_any{ nb::cast<double>(obj) };
+        }
+        // Mirror node_socket.cpp's packed float vector support, preserving
+        // the declared type. Never cast an arbitrary socket to a Vec reference.
+        const auto count = packed_float_count(type);
+        if ((count == 2 && value.try_cast<Vec2f>()) ||
+            (count == 3 && value.try_cast<Vec3f>())) {
+            auto packed = type.construct();
+            if (packed && type.size_of() == value.type().size_of()) {
+                std::memcpy(
+                    const_cast<void*>(packed.base().data()),
+                    value.base().data(),
+                    type.size_of());
+                return packed;
+            }
+        }
+        throw std::invalid_argument(
+            s.node->ui_name + "." + s.identifier + " expects " +
+            get_type_name(type) + ", got " + get_type_name(value.type()));
+    };
     // Basic enums
     nb::enum_<PinKind>(m, "PinKind")
         .value("Input", PinKind::Input)
@@ -120,6 +193,14 @@ NB_MODULE(nodes_core_py, m)
 
     // NodeSocket - core socket functionality
     nb::class_<NodeSocket>(m, "NodeSocket")
+        .def_prop_ro(
+            "declared_type",
+            [](const NodeSocket& s) { return get_type_name(s.type_info); })
+        .def_prop_ro("placeholder", &NodeSocket::is_placeholder)
+        .def_prop_ro(
+            "soft_min", [](const NodeSocket& s) { return s.dataField.min; })
+        .def_prop_ro(
+            "soft_max", [](const NodeSocket& s) { return s.dataField.max; })
         .def_prop_ro(
             "identifier",
             [](const NodeSocket& s) { return std::string(s.identifier); })
@@ -150,57 +231,14 @@ NB_MODULE(nodes_core_py, m)
                 return s.dataField.value;
             },
             nb::rv_policy::copy)
+        .def("convert_value", socket_value)
         .def(
             "set_default_value",
-            [](NodeSocket& s, const nb::object& obj) {
-                // Vec types: write bytes in-place via default_value_typed_force
-                // to preserve the socket's original type (e.g. GfVec3f).
-                if (nb::isinstance<nb::list>(obj) ||
-                    nb::isinstance<nb::tuple>(obj)) {
-                    auto size = nb::len(obj);
-                    if (!s.dataField.value) {
-                        throw std::runtime_error(
-                            "Cannot set vec value on empty socket");
-                    }
-                    if (size == 2) {
-                        s.default_value_typed_force<Vec2f&>() = Vec2f(
-                            nb::cast<float>(obj[0]), nb::cast<float>(obj[1]));
-                    }
-                    else if (size == 3) {
-                        s.default_value_typed_force<Vec3f&>() = Vec3f(
-                            nb::cast<float>(obj[0]),
-                            nb::cast<float>(obj[1]),
-                            nb::cast<float>(obj[2]));
-                    }
-                    else {
-                        throw std::runtime_error(
-                            "Unsupported vector size (expected 2 or 3)");
-                    }
-                    return;
-                }
-                // Scalar types
-                entt::meta_any value;
-                if (nb::isinstance<nb::bool_>(obj)) {
-                    value = entt::meta_any{ nb::cast<bool>(obj) };
-                }
-                else if (nb::isinstance<nb::int_>(obj)) {
-                    value = entt::meta_any{ nb::cast<int>(obj) };
-                }
-                else if (nb::isinstance<nb::float_>(obj)) {
-                    value = entt::meta_any{ nb::cast<float>(obj) };
-                }
-                else if (nb::isinstance<nb::str>(obj)) {
-                    value = entt::meta_any{ nb::cast<std::string>(obj) };
-                }
-                else {
-                    throw std::runtime_error(
-                        "Unsupported type for socket default value");
-                }
-                s.dataField.value = value;
+            [socket_value](NodeSocket& s, const nb::object& obj) {
+                s.dataField.value = socket_value(s, obj);
             },
             nb::arg("value"),
             "Set the default value of this socket");
-
     // SocketGroup - dynamic socket container (simulation zones, node groups).
     // Exposed so Python can wire up synchronized groups when building a
     // simulation zone via the API (mirrors ui_imgui.cpp add_node).
@@ -217,6 +255,12 @@ NB_MODULE(nodes_core_py, m)
 
     // Node - core node functionality
     nb::class_<Node>(m, "Node")
+        .def_prop_ro("node_id", [](const Node& n) { return n.ID.Get(); })
+        .def_prop_ro(
+            "type_id", [](const Node& n) { return n.typeinfo->id_name; })
+        .def_ro("execution_failed", &Node::execution_failed)
+        .def_ro("missing_input", &Node::MISSING_INPUT)
+        .def_ro("required", &Node::REQUIRED)
         .def_prop_ro("name", &Node::getName)
         .def_ro("ID", &Node::ID)
         .def_rw("ui_name", &Node::ui_name)
@@ -326,6 +370,17 @@ NB_MODULE(nodes_core_py, m)
 
     // NodeTree - main tree management
     nb::class_<NodeTree>(m, "NodeTree")
+        .def(
+            "node_types",
+            [](const NodeTree& tree) {
+                return tree.get_descriptor()->node_types();
+            })
+        .def(
+            "has_cycle",
+            [](NodeTree& tree) {
+                tree.ensure_topology_cache();
+                return tree.has_available_link_cycle;
+            })
         .def(nb::init<std::shared_ptr<NodeTreeDescriptor>>())
         .def_prop_ro(
             "nodes",

@@ -43,6 +43,9 @@ _original_cwd = os.getcwd()
 # Change working directory to binary_dir
 # This is required so that node DLLs can be loaded correctly
 os.chdir(binary_dir)
+# Keep plugin dependencies on the same DLL search path as Python extensions.
+if hasattr(os, "add_dll_directory"):
+    _dll_directory = os.add_dll_directory(binary_dir)
 
 # Add directories to Python path
 # 1. Binary directory for compiled Python modules (nodes_core_py, nodes_system_py)
