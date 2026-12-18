@@ -4,14 +4,11 @@
 #include <chrono>
 #include <climits>
 #include <set>
-#ifdef RZNODE_USE_TBB
-#include <tbb/parallel_for.h>
-#include <tbb/task_arena.h>
-#endif
 
 #include "entt/core/any.hpp"
 #include "entt/meta/resolve.hpp"
 #include "nodes/core/api.h"
+#include "nodes/core/execution_batches.hpp"
 #include "nodes/core/node_tree.hpp"
 #include "spdlog/spdlog.h"
 
@@ -142,7 +139,8 @@ bool EagerNodeTreeExecutor::input_available(NodeSocket* input) const
         return state.external || bool(input->dataField.value);
     const auto& source = output_states[state.source];
     return source.valid && source.value &&
-           (!input->type_info || source.value.type().info() == input->type_info.info());
+           (!input->type_info ||
+            source.value.type().info() == input->type_info.info());
 }
 
 bool EagerNodeTreeExecutor::execute_node(NodeTree* tree, Node* node)
@@ -194,7 +192,8 @@ bool EagerNodeTreeExecutor::execute_node(NodeTree* tree, Node* node)
             node->get_inputs().front()->default_value_typed<std::string>();
         auto writer = history_writers.find(name);
         if (writer == history_writers.end() || !writer->second) {
-            node->execution_failed = "Missing or ambiguous history writer for " + name;
+            node->execution_failed =
+                "Missing or ambiguous history writer for " + name;
             return false;
         }
         node->execution_failed.clear();
@@ -295,8 +294,7 @@ void EagerNodeTreeExecutor::compile_targets(
 void EagerNodeTreeExecutor::build_batches()
 {
     steps.assign(nodes_to_execute.size(), {});
-    std::unordered_set<Node*> batch;
-    size_t start = 0;
+    rznode::schedule::BatchBuilder<Node*> batch;
     for (size_t i = 0; i < steps.size(); ++i) {
         auto* node = nodes_to_execute[i];
         const auto& type = *node->typeinfo;
@@ -308,19 +306,11 @@ void EagerNodeTreeExecutor::build_batches()
                           !type.ALWAYS_REQUIRED && !node->is_node_group() &&
                           !node->paired_node && !history_writer(node) &&
                           !history_reader(node);
-        bool barrier = !safe;
+        bool barrier = false;
         for (auto* input : node->get_inputs())
             for (auto* source : input->directly_linked_sockets)
                 barrier |= batch.contains(source->node);
-        if (barrier) {
-            batch.clear();
-            start = i;
-        }
-        steps[start].end = i + 1;
-        if (safe)
-            batch.insert(node);
-        else
-            start = i + 1;
+        steps[batch.append(i, node, safe, barrier)].end = i + 1;
     }
 }
 
@@ -410,8 +400,9 @@ void EagerNodeTreeExecutor::refresh_storage()
         auto current = it++;
         const auto next = active.find(current->first);
         if (next == active.end() ||
-            (frame_history && (!next->second ||
-                               history_writers[current->first] != next->second)))
+            (frame_history &&
+             (!next->second ||
+              history_writers[current->first] != next->second)))
             remove_storage(current->first);
     }
     history_writers.swap(active);
@@ -601,46 +592,15 @@ void EagerNodeTreeExecutor::run_steps(
         if (observer)
             observer(node, result.success, result.cached, result.ms);
     };
-    for (size_t first = 0; first < steps.size();) {
-        const size_t end = steps[first].end;
-#ifdef RZNODE_USE_TBB
-        // No callbacks or publication on workers. The barrier also keeps
-        // unannotated, stateful and device nodes in their original order.
-        size_t misses = 0;
-        if (end - first > 1 && parallelism != 1 && !observer &&
-            !frame_history) {
-            for (size_t i = first; i < end && misses < 2; ++i)
-                if (!steps[i].cached || is_node_dirty(nodes_to_execute[i]))
-                    ++misses;
-        }
-        if (misses > 1) {
-            std::vector<Result> results(end - first);
-            auto dispatch = [&] {
-                tbb::parallel_for(
-                    first, end, [&](size_t i) { run(i, results[i - first]); });
-            };
-            if (parallelism) {
-                tbb::task_arena arena(
-                    static_cast<int>(std::min<size_t>(parallelism, end - first)));
-                arena.execute(dispatch);
-            }
-            else {
-                dispatch();
-            }
-            ++stats.parallel_batches;
-            for (size_t i = first; i < end; ++i)
-                commit(i, results[i - first]);
-            first = end;
-            continue;
-        }
-#endif
-        while (first < end) {
-            Result result;
-            run(first, result);
-            commit(first, result);
-            ++first;
-        }
-    }
+    stats.parallel_batches = rznode::schedule::execute<Result>(
+        steps.size(),
+        observer || frame_history ? 1 : parallelism,
+        [&](size_t i) { return steps[i].end; },
+        [&](size_t i) {
+            return !steps[i].cached || is_node_dirty(nodes_to_execute[i]);
+        },
+        run,
+        commit);
     all_cached = reusable;
 }
 
@@ -672,8 +632,8 @@ void EagerNodeTreeExecutor::sync_node_from_external_storage(
     if (it == index_cache.end())
         return;
     // Meta contexts can differ across plugin DLLs for the same C++ type.
-    if (!data || (socket->type_info &&
-                  data.type().info() != socket->type_info.info()))
+    if (!data ||
+        (socket->type_info && data.type().info() != socket->type_info.info()))
         throw std::invalid_argument(
             "External value type does not match socket");
     if (socket->in_out == PinKind::Output) {
