@@ -151,6 +151,11 @@ void NodeSocket::DeserializeValue(const nlohmann::json& value)
                 case entt::type_hash<float>():
                     default_value_typed<float&>() = value["value"];
                     break;
+                case entt::type_hash<double>():
+                    if (value["value"].is_number())
+                        default_value_typed<double&>() =
+                            value["value"].get<double>();
+                    break;
                 case entt::type_hash<std::string>(): {
                     std::string str = value["value"];
                     default_value_typed<std::string&>() = str;

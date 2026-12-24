@@ -301,6 +301,25 @@ TEST_F(NodeCoreTest, PressureTestAddRemove)
     ASSERT_EQ(tree->has_available_link_cycle, false);
 }
 
+TEST_F(NodeCoreTest, DoubleSocketDefaults)
+{
+    NodeSocket socket(1);
+    socket.type_info = get_socket_type<double>();
+    for (double value : { 0., -2.5, 3.25, 0.75, 1.0000000000000002 }) {
+        socket.set_default_value(value);
+        nlohmann::json saved;
+        socket.Serialize(saved);
+        socket.set_default_value(42.);
+        socket.DeserializeValue(nlohmann::json::parse(saved.dump()).at("1"));
+        EXPECT_EQ(socket.default_value_typed<double>(), value);
+    }
+    socket.set_default_value(42.);
+    socket.DeserializeValue(nlohmann::json::object());
+    socket.DeserializeValue({ { "value", nullptr } });
+    socket.DeserializeValue({ { "value", "invalid" } });
+    EXPECT_EQ(socket.default_value_typed<double>(), 42.);
+}
+
 TEST_F(NodeCoreTest, SerializeDeserialize)
 {
     std::shared_ptr<NodeTreeDescriptor> descriptor =
