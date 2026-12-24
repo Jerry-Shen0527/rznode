@@ -158,6 +158,8 @@ void Node::serialize(nlohmann::json& value)
         }
         if (typeinfo->id_name == "simulation_out" && !storage_info.empty())
             node["differentiation"] = nlohmann::json::parse(storage_info);
+        if (typeinfo->id_name == "read_usd" && !storage_info.empty())
+            node["storage_info"] = storage_info;
 
         for (int i = 0; i < socket_groups.size(); ++i) {
             socket_groups[i]->serialize(node);
@@ -673,6 +675,19 @@ void Node::deserialize(const nlohmann::json& node_json)
         if (find_node) {
             paired_node = find_node;
             find_node->paired_node = this;
+        }
+    }
+
+    if (typeinfo->id_name == "read_usd") {
+        bool has_use_default = false;
+        for (auto* s : inputs) {
+            if (s && std::strcmp(s->identifier, "Use Default Time") == 0) {
+                has_use_default = true;
+                break;
+            }
+        }
+        if (!has_use_default) {
+            storage_info = "legacy_zero_default";
         }
     }
 

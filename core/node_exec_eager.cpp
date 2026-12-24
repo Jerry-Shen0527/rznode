@@ -691,7 +691,16 @@ void EagerNodeTreeExecutor::sync_node_from_external_storage(
         throw std::logic_error("Stale socket. Prepare again.");
     if (state.source != SIZE_MAX)
         return;  // Linked input is supplied by its producer.
-    const bool changed = !state.is_forwarded || state.value != data;
+    bool cleared_legacy = false;
+    if (socket->node && socket->node->typeinfo &&
+        socket->node->typeinfo->id_name == "read_usd" &&
+        std::strcmp(socket->identifier, "Use Default Time") == 0 &&
+        socket->node->storage_info == "legacy_zero_default") {
+        socket->node->storage_info.clear();
+        cleared_legacy = true;
+    }
+    const bool changed =
+        cleared_legacy || !state.is_forwarded || state.value != data;
     if (socket->dataField.value)
         socket->dataField.value = data;
     state.external = !socket->dataField.value;
