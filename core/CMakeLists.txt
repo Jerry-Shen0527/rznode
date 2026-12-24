@@ -8,6 +8,10 @@ RUZINO_ADD_LIB(
 
 # The public asset API is also used by standalone node hosts.
 target_sources(nodes_core PRIVATE include/nodes/core/graph_asset.hpp)
+if(MSVC)
+    # Public header nodes/core/def/node_diff.hpp uses C++20 __VA_OPT__.
+    target_compile_options(nodes_core PUBLIC $<$<COMPILE_LANGUAGE:CXX>:/Zc:preprocessor>)
+endif()
 
 # Use the SDK's existing worker pool, with a serial standalone build fallback.
 option(RZNODE_USE_TBB "Parallel execution of explicitly safe CPU nodes" ON)
