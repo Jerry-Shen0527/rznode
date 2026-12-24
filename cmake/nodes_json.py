@@ -58,7 +58,7 @@ def scan_cpp_files(directories, files, pattern, suffix="", prefix=""):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Scan cpp files for NODE_EXECUTION_FUNCTION and CONVERSION_EXECUTION_FUNCTION and generate JSON."
+        description="Scan C++ execution, differentiable and conversion declarations for the registry."
     )
     parser.add_argument(
         "--nodes-dir",
@@ -102,7 +102,7 @@ def main():
         pref = ""
 
     if args.nodes_dir or args.nodes_files:
-        node_pattern = r"NODE_EXECUTION_FUNCTION\((\w+)\)"  # match the original name
+        node_pattern = r"\bNODE_(?:EXECUTION|DIFFERENTIABLE)_FUNCTION\s*\(\s*(\w+)\s*[,)]"
         result["nodes"] = scan_cpp_files(
             args.nodes_dir, args.nodes_files, node_pattern, suffix=suf, prefix=pref
         )

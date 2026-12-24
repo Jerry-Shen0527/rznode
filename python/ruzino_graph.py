@@ -25,6 +25,9 @@ Example:
     print(f"Result: {result}")
 """
 
+import json
+from contextlib import contextmanager
+from pathlib import Path
 import nodes_core_py as core
 import nodes_system_py as system
 from typing import Any, Optional, Union, Dict, List, Tuple
@@ -109,6 +112,102 @@ class RuzinoGraph:
             raise RuntimeError(f"Failed to load configuration from {config_path}")
 
         return self
+
+    def assetDocument(self, type_id, *, system, label=None, nodes=None,
+                      inputs=None, outputs=None, presets=None, layout=None, panel=None):
+        """Capture a selection. A public input can drive a list of (node, socket) pairs."""
+        self._ensure_initialized()
+        selected = list(self.nodes if nodes is None else nodes)
+        if any(node not in self.nodes for node in selected):
+            raise ValueError("All selected nodes must belong to this graph")
+        def endpoint(pair):
+            node, name = pair
+            if node not in selected:
+                raise ValueError("Endpoint outside selection")
+            return [node.node_id, name]
+        doc = json.loads(self._tree.capture_asset([n.node_id for n in selected]))
+        doc["manifest"].update(id=type_id, label=label or type_id, system=system)
+        if inputs is not None:
+            doc["interface"]["inputs"] = [
+                {"name": name, "targets": [endpoint(p) for p in
+                 (targets if isinstance(targets, list) else [targets])]}
+                for name, targets in inputs.items()]
+        if outputs is not None:
+            doc["interface"]["outputs"] = [
+                {"name": name, "source": endpoint(p)} for name, p in outputs.items()]
+        doc["layout"] = layout if layout is not None else {
+            "nodes": {f"node:{n.node_id}": {"location": {
+                "x": (i % 4) * 340, "y": (i // 4) * 260}}
+                for i, n in enumerate(selected)},
+            "labels": {str(n.node_id): n.ui_name for n in selected}}
+        doc["presets"] = presets or {}
+        controls = {p["name"]: p for p in doc["interface"]["inputs"]}
+        for name, fields in (panel or {}).items():
+            if name not in controls or {"name", "targets"} & fields.keys():
+                raise ValueError(f"Invalid panel binding {name!r}")
+            controls[name].update(fields)
+        return doc
+
+    def installAsset(self, source, *, replace=False):
+        """Install a document, expanded directory or packed RDA into this descriptor."""
+        self._ensure_initialized()
+        if isinstance(source, dict):
+            name = self._tree.install_asset(json.dumps(source, allow_nan=False), replace)
+        else:
+            name = self._tree.install_asset_file(str(source), replace)
+        self._executor.mark_tree_structure_changed()
+        return name
+
+    def publishAsset(self, path, type_id, *, packed=False, **kwargs):
+        """Publish a new version. Existing files are never silently overwritten."""
+        path = Path(path)
+        if path.exists():
+            raise FileExistsError(path)
+        doc = self.assetDocument(type_id, **kwargs)
+        self.publishDocument(path, doc, packed=packed)
+        return path
+
+    def publishDocument(self, path, document, *, packed=False):
+        """Validate, write, register and watch a new type."""
+        self._ensure_initialized()
+        self._tree.publish_asset(str(path), json.dumps(document, allow_nan=False), packed)
+
+    def validateAsset(self, document, *, replace=False):
+        """Run the native compiler without changing the registry or disk."""
+        self._ensure_initialized()
+        self._tree.validate_asset(json.dumps(document, allow_nan=False), replace)
+
+    def assetStatus(self, *, refresh=False):
+        """Return watched sources, content revisions, edit owners and last errors."""
+        self._ensure_initialized()
+        return json.loads(self._tree.asset_status(refresh))
+
+    @contextmanager
+    def editAsset(self, path, *, owner="Python", expected_revision=""):
+        """Lock an existing definition. Clean exit commits, exceptions discard."""
+        self._ensure_initialized()
+        edit = self._tree.edit_asset(str(path), owner, expected_revision)
+        try:
+            document = json.loads(edit.document())
+            yield document
+            edit.commit(json.dumps(document, allow_nan=False))
+        finally:
+            edit.cancel()
+
+    def discoverAssets(self, directory, system=""):
+        self._ensure_initialized()
+        return self._tree.discover_assets(str(directory), system)
+
+    def expandAsset(self, node):
+        """Make the instance local and editable. The original node handle expires."""
+        self._ensure_initialized()
+        self._reset_execution()
+        return self._tree.expand_asset(node)
+
+    def applyPreset(self, node, name):
+        self._ensure_initialized()
+        node.apply_preset(name)
+        self._executor.mark_tree_structure_changed()
 
     def createNode(
         self,

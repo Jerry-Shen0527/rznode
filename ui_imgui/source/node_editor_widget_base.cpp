@@ -20,6 +20,9 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "nodes/core/io/json.hpp"
+#include "nodes/core/graph_asset.hpp"
+#include "imgui_stdlib.h"
+#include <filesystem>
 #include "nodes/core/node_link.hpp"
 #include "nodes/core/node_tree.hpp"
 #include "nodes/core/socket.hpp"
@@ -28,7 +31,31 @@
 #include "stb_image.h"
 #include "ui_imgui.hpp"
 
+#include "asset_editor.hpp"
+
 RUZINO_NAMESPACE_OPEN_SCOPE
+
+void NodeEditorWidgetBase::begin_asset_draft(const std::vector<NodeId>& selection)
+{
+    if (!asset_draft_)
+        asset_draft_ = std::make_unique<AssetDraft>(*tree_, *system_, selection);
+}
+
+NodeTree* NodeEditorWidgetBase::asset_draft_tree() const
+{
+    return asset_draft_ ? asset_draft_->body.get() : nullptr;
+}
+
+void NodeEditorWidgetBase::show_asset_designer()
+{
+    if (asset_draft_)
+        asset_draft_->show_designer = true;
+}
+
+void NodeEditorWidgetBase::discard_asset_draft()
+{
+    asset_draft_.reset();
+}
 
 NodeEditorWidgetBase::NodeEditorWidgetBase(const NodeWidgetSettings& desc)
     : system_(desc.system),  // Keep the system alive
@@ -110,6 +137,17 @@ bool NodeEditorWidgetBase::Begin()
 }
 bool NodeEditorWidgetBase::BuildUI()
 {
+    const auto generation = rda::refresh(tree_->get_descriptor());
+    if (asset_generation_ != generation) {
+        if (asset_generation_ && rda::generation(*tree_) > asset_generation_)
+            tree_->SetDirty();
+        asset_generation_ = generation;
+    }
+    if (asset_draft_) {
+        if (asset_draft_->draw(*this))
+            asset_draft_.reset();
+        return true;
+    }
     const bool external = execution_ && execution_->draw_header();
     ed::Begin(GetWindowUniqueName().c_str(), ImGui::GetContentRegionAvail());
     if (external) {
@@ -433,6 +471,113 @@ bool NodeEditorWidgetBase::BuildUI()
             else
                 execute_tree(node);
         }
+        if (node && execution_ && execution_->draw_node_menu(*tree_, *node)) {
+            tree_->SetDirty();
+            pending_graph_save_ = true;
+        }
+        if (node && ImGui::MenuItem("Publish as RDA...")) {
+            if (std::find(
+                    selectedNodes.begin(),
+                    selectedNodes.end(),
+                    contextNodeId) == selectedNodes.end())
+                selectedNodes = { contextNodeId };
+            begin_asset_draft(selectedNodes);
+        }
+        if (node && node->typeinfo->id_name.find("::") != std::string::npos) {
+            const auto definition = rda::definition(*node);
+            if (!definition.is_null()) {
+                ImGui::TextDisabled("%s", node->typeinfo->id_name.c_str());
+                auto sources = rda::status(tree_->get_descriptor());
+                auto& source = sources[node->typeinfo->id_name];
+                if (ImGui::BeginMenu("Parameters")) {
+                    if (AssetDraft::parameters(*node, definition)) {
+                        tree_->SetDirty();
+                        pending_graph_save_ = true;
+                        if (executor)
+                            executor->notify_node_dirty(node);
+                    }
+                    ImGui::EndMenu();
+                }
+                if (source.is_object()) {
+                    auto author = source.value("editing", "");
+                    auto error = source.value("error", "");
+                    auto path = source.value("path", "");
+                    if (!error.empty())
+                        ImGui::TextWrapped("%s", error.c_str());
+                    if (!author.empty())
+                        ImGui::TextDisabled("Editing: %s", author.c_str());
+                    const bool builtin =
+                        std::filesystem::path(path).generic_string().find(
+                            "/rda/builtin/") != std::string::npos;
+                    if (ImGui::MenuItem(
+                            "Edit definition...",
+                            nullptr,
+                            false,
+                            author.empty() && !builtin))
+                        asset_draft_ = std::make_unique<AssetDraft>(
+                            *tree_, definition, source, false);
+                    ImGui::SetItemTooltip("%s", path.c_str());
+                }
+                if (ImGui::MenuItem("Fork definition..."))
+                    asset_draft_ = std::make_unique<AssetDraft>(
+                        *tree_, definition, source, true);
+                const auto& presets = definition.at("presets");
+                if (!presets.empty() && ImGui::BeginMenu("Apply preset")) {
+                    for (auto& [name, values] : presets.items()) {
+                        if (ImGui::MenuItem(name.c_str())) {
+                            rda::preset(*node, name);
+                            if (executor)
+                                executor->notify_node_dirty(node);
+                            tree_->SetDirty();
+                            pending_graph_save_ = true;
+                        }
+                    }
+                    ImGui::EndMenu();
+                }
+                if (ImGui::MenuItem("Expand to local nodes")) {
+                    auto pos = ed::GetNodePosition(node->ID);
+                    try {
+                        auto children = rda::expand(*tree_, *node);
+                        node = nullptr;
+                        ed::ClearSelection();
+                        const auto& layout = definition.at("layout");
+                        size_t i = 0;
+                        ImVec2 origin;
+                        for (auto& [id, entry] :
+                             definition.at("graph").at("nodes_info").items()) {
+                            if (i >= children.size())
+                                break;
+                            auto* child = children[i];
+                            ImVec2 xy((i % 4) * 340.f, (i / 4) * 260.f);
+                            if (layout.contains("nodes") &&
+                                layout.at("nodes").contains("node:" + id)) {
+                                auto& loc = layout.at("nodes")
+                                                .at("node:" + id)
+                                                .at("location");
+                                xy = ImVec2(
+                                    loc.at("x").get<float>(),
+                                    loc.at("y").get<float>());
+                            }
+                            if (layout.contains("labels") &&
+                                layout.at("labels").contains(id))
+                                child->ui_name = layout.at("labels")
+                                                     .at(id)
+                                                     .get<std::string>();
+                            if (!i++)
+                                origin = xy;
+                            ed::SetNodePosition(child->ID, pos + xy - origin);
+                            ed::SelectNode(child->ID, true);
+                        }
+                        tree_->SetDirty();
+                        pending_graph_save_ = true;
+                    }
+                    catch (const std::exception& e) {
+                        node = nullptr;
+                        spdlog::error("Expand RDA: {}", e.what());
+                    }
+                }
+            }
+        }
         if (node && node->is_node_group())
             if (ImGui::MenuItem("UnGroup")) {
                 if (node) {
@@ -454,6 +599,7 @@ bool NodeEditorWidgetBase::BuildUI()
             ed::DeleteNode(contextNodeId);
         ImGui::EndPopup();
     }
+
 
     if (ImGui::BeginPopup("Pin Context Menu")) {
         auto pin = tree_->find_pin(contextPinId);

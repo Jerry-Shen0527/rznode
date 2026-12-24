@@ -6,9 +6,12 @@
 #include <entt/meta/meta.hpp>
 
 #include "nodes/core/math/vec.hpp"
+#include "nodes/core/graph_asset.hpp"
+#include "nodes/core/io/json.hpp"
 #include "nodes/core/node_exec_python.hpp"
 #include "nodes/core/node_link.hpp"
 #include "nodes/core/node_tree.hpp"
+#include "nodes/core/zone_diff.hpp"
 
 namespace nb = nanobind;
 
@@ -253,8 +256,26 @@ NB_MODULE(nodes_core_py, m)
             "Make this group keep its sockets in sync with another group "
             "(used to link simulation_in <-> simulation_out).");
 
+    nb::class_<ZoneDiffSettings>(m, "ZoneDiffSettings")
+        .def(nb::init<>())
+        .def_rw("strategy", &ZoneDiffSettings::strategy)
+        .def_rw("steps", &ZoneDiffSettings::steps)
+        .def_rw("stride", &ZoneDiffSettings::stride)
+        .def_rw("tolerance", &ZoneDiffSettings::tolerance)
+        .def_rw("adjoint_tolerance", &ZoneDiffSettings::adjoint_tolerance)
+        .def_rw("gmres_limit", &ZoneDiffSettings::gmres_limit)
+        .def_rw("rule", &ZoneDiffSettings::rule);
+
     // Node - core node functionality
     nb::class_<Node>(m, "Node")
+        .def_prop_rw(
+            "differentiation",
+            &ZoneDiffSettings::read,
+            [](Node& n, const ZoneDiffSettings& cfg) { cfg.write(n); })
+        .def("asset_definition", [](const Node& n) {
+            return rda::definition(n).dump();
+        })
+        .def("apply_preset", &rda::preset)
         .def_prop_ro("node_id", [](const Node& n) { return n.ID.Get(); })
         .def_prop_ro(
             "type_id", [](const Node& n) { return n.typeinfo->id_name; })
@@ -369,7 +390,92 @@ NB_MODULE(nodes_core_py, m)
             nb::rv_policy::reference);
 
     // NodeTree - main tree management
+    m.def("read_asset", [](const std::string& path) {
+        return rda::read(path).dump();
+    });
+    m.def(
+        "write_asset",
+        [](const std::string& path, const std::string& doc, bool packed) {
+            rda::write(path, nlohmann::json::parse(doc), packed);
+        },
+        nb::arg("path"),
+        nb::arg("document"),
+        nb::arg("packed") = false);
+    m.def("asset_revision", [](const std::string& doc) {
+        return rda::revision(nlohmann::json::parse(doc));
+    });
+    nb::class_<rda::Edit>(m, "AssetEdit")
+        .def(
+            "document",
+            [](const rda::Edit& edit) { return edit.document().dump(); })
+        .def(
+            "commit",
+            [](rda::Edit& edit, const std::string& doc) {
+                edit.commit(nlohmann::json::parse(doc));
+            })
+        .def("cancel", &rda::Edit::cancel);
     nb::class_<NodeTree>(m, "NodeTree")
+        .def(
+            "edit_asset",
+            [](NodeTree& t,
+               const std::string& path,
+               const std::string& owner,
+               const std::string& revision) {
+                return new rda::Edit(t.get_descriptor(), path, owner, revision);
+            },
+            nb::rv_policy::take_ownership)
+        .def(
+            "install_asset_file",
+            [](NodeTree& t, const std::string& path, bool replace) {
+                return rda::install_file(t.get_descriptor(), path, replace);
+            })
+        .def(
+            "publish_asset",
+            [](NodeTree& t,
+               const std::string& path,
+               const std::string& doc,
+               bool packed) {
+                rda::publish(
+                    t.get_descriptor(),
+                    path,
+                    nlohmann::json::parse(doc),
+                    packed);
+            })
+        .def(
+            "validate_asset",
+            [](NodeTree& t, const std::string& doc, bool replace) {
+                rda::validate(
+                    t.get_descriptor(), nlohmann::json::parse(doc), replace);
+            })
+        .def(
+            "asset_status",
+            [](NodeTree& t, bool refresh) {
+                if (refresh)
+                    rda::refresh(t.get_descriptor(), true);
+                return rda::status(t.get_descriptor()).dump();
+            })
+        .def("asset_generation", &rda::generation)
+        .def(
+            "install_asset",
+            [](NodeTree& t, const std::string& doc, bool replace) {
+                return rda::install(
+                    t.get_descriptor(), nlohmann::json::parse(doc), replace);
+            },
+            nb::arg("document"),
+            nb::arg("replace") = false)
+        .def(
+            "discover_assets",
+            [](NodeTree& t, const std::string& dir, const std::string& system) {
+                return rda::discover(t.get_descriptor(), dir, system);
+            },
+            nb::arg("directory"),
+            nb::arg("system") = "")
+        .def(
+            "capture_asset",
+            [](NodeTree& t, const std::vector<unsigned>& ids) {
+                return rda::capture(t, ids).dump();
+            })
+        .def("expand_asset", &rda::expand, nb::rv_policy::reference_internal)
         .def(
             "node_types",
             [](const NodeTree& tree) {

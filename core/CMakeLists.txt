@@ -6,6 +6,9 @@ RUZINO_ADD_LIB(
     PYTHON_WRAP_DIR python
 )
 
+# The public asset API is also used by standalone node hosts.
+target_sources(nodes_core PRIVATE include/nodes/core/graph_asset.hpp)
+
 # Use the SDK's existing worker pool, with a serial standalone build fallback.
 option(RZNODE_USE_TBB "Parallel execution of explicitly safe CPU nodes" ON)
 add_library(rznode_schedule INTERFACE)

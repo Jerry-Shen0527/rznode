@@ -3,6 +3,7 @@
 #include <entt/meta/meta.hpp>
 
 #include "nodes/core/api.hpp"
+#include "nodes/core/io/json.hpp"
 #include "nodes/core/node.hpp"
 #include "nodes/core/node_tree.hpp"
 #include "spdlog/spdlog.h"
@@ -381,6 +382,33 @@ TEST_F(NodeCoreTest, NodeGroup)
 
     ASSERT_EQ(subtree->nodes.size(), 4);
     ASSERT_EQ(subtree->links.size(), 3);
+
+    auto saved = nlohmann::json::parse(tree->serialize());
+    auto& nodes = saved.at("nodes_info");
+    const auto id = std::to_string(group->ID.Get());
+    const auto key = "sub_tree_" + id;
+    ASSERT_EQ(nodes.at(id).at("subtree"), key);
+    auto& children = nodes.at("sub_trees");
+    ASSERT_TRUE(children.contains(key));
+    const std::string legacy = "sub_tree_12345_ptr";
+    nodes[id]["subtree"] = legacy;
+    children[legacy] = children.at(key);
+    children.erase(key);
+    auto loaded = create_node_tree(descriptor);
+    loaded->deserialize(saved.dump());
+    auto migrated = nlohmann::json::parse(loaded->serialize()).at("nodes_info");
+    EXPECT_EQ(migrated.at(id).at("subtree"), key);
+    // Links and spare dynamic sockets get fresh IDs when deserialized.
+    // Compare the actual edges, including both group boundaries.
+    auto edges = [](const nlohmann::json& child) {
+        auto tree = nlohmann::json::parse(child.get<std::string>());
+        nlohmann::json result = nlohmann::json::object();
+        for (const auto& link : tree.at("links_info")) {
+            result[link.at("EndPinID").dump()] = link.at("StartPinID");
+        }
+        return result;
+    };
+    EXPECT_EQ(edges(migrated.at("sub_trees").at(key)), edges(children.at(legacy)));
 
     tree->ungroup(group);
     ASSERT_EQ(tree->nodes.size(), 4);

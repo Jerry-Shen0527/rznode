@@ -177,8 +177,12 @@ int main()
         // The hook fires inside the editor's ed::Begin()/ed::End() scope; it
         // only touches the NodeTree (node geometry is read via the DLL-side
         // probe in phase 2, keeping the test independent of linkage).
-        static_cast<NodeEditorWidgetBase*>(node_widget.get())
-            ->nodes_drawn_hook = [&] {
+        auto* editor = static_cast<NodeEditorWidgetBase*>(node_widget.get());
+        bool draft_isolated = false;
+        int canvas_frames = 0;
+        editor->nodes_drawn_hook = [&] {
+            if (++canvas_frames == 20 && runtime_nodes.size() == 3)
+                editor->begin_asset_draft({runtime_nodes[0]->ID});
             if (!runtime_nodes.empty())
                 return;
             auto* tree = system_->get_node_tree();
@@ -233,6 +237,20 @@ int main()
                 if (shared_editor_seen && test_link && saved_link_exists())
                     deletion_queued = ed::DeleteLink(test_link);
             }
+            if (frame_count == 35 && editor->asset_draft_tree()) {
+                auto* draft = editor->asset_draft_tree();
+                auto* source = runtime_nodes.front();
+                auto* copy = draft->find_node(source->ID);
+                if (copy && copy != source) {
+                    auto* original = source->get_input_socket("value");
+                    const int old_value = original->default_value_typed<int>();
+                    copy->get_input_socket("value")->default_value_typed<int&>() = old_value + 1;
+                    draft_isolated = original->default_value_typed<int>() == old_value;
+                }
+                editor->show_asset_designer();
+            }
+            if (frame_count == 55)
+                editor->discard_asset_draft();
             if (frame_count == 80 && runtime_nodes.size() == 3)
                 host->target = runtime_nodes[2];
             if (frame_count > 100) {
@@ -259,13 +277,15 @@ int main()
         const bool host_ok = host->sync_seen && all_still_alive &&
                              !tree->GetDirty() && host->target &&
                              host->target->execution_failed == "Upstream graph failed";
-        runtime_population_ok &= link_removal_saved && host_ok;
+        runtime_population_ok &= link_removal_saved && host_ok &&
+                                 draft_isolated && !editor->asset_draft_tree();
         std::cout << "[phase1] runtime_nodes=" << runtime_nodes.size()
                   << " alive=" << all_still_alive
                   << " unknown_id_rejected=" << unknown_id_rejected
                   << " shared_editor=" << shared_editor_seen
                   << " link_removal_saved=" << link_removal_saved
                   << " external_execution=" << host_ok
+                  << " isolated_rda_draft=" << draft_isolated
                   << (runtime_population_ok ? "  [OK]" : "  [FAIL]")
                   << std::endl;
     }

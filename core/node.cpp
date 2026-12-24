@@ -156,6 +156,8 @@ void Node::serialize(nlohmann::json& value)
         if (paired_node) {
             node["paired_node"] = paired_node->ID.Get();
         }
+        if (typeinfo->id_name == "simulation_out" && !storage_info.empty())
+            node["differentiation"] = nlohmann::json::parse(storage_info);
 
         for (int i = 0; i < socket_groups.size(); ++i) {
             socket_groups[i]->serialize(node);
@@ -636,6 +638,8 @@ void Node::refresh_node()
 
 void Node::deserialize(const nlohmann::json& node_json)
 {
+    if (typeinfo->id_name == "simulation_out" && node_json.contains("differentiation"))
+        storage_info = node_json.at("differentiation").dump();
     // Old graphs may carry null socket lists (the serializer emitted null
     // for empty before the fix above) — treat null as empty instead of
     // throwing json.exception.type_error.302 on iteration.
@@ -681,7 +685,7 @@ bool Node::pre_init_node(const char* idname)
     if (!typeinfo) {
         return false;
     }
-    ui_name = typeinfo->ui_name;
+    ui_name = typeinfo->ui_name.empty() ? typeinfo->id_name : typeinfo->ui_name;
     memcpy(Color, typeinfo->color, sizeof(float) * 4);
 
     auto& node_decl = typeinfo->static_declaration;
@@ -730,18 +734,12 @@ bool NodeGroup::is_node_group()
 void NodeGroup::serialize(nlohmann::json& value)
 {
     Node::serialize(value);
-    std::string sub_tree_key =
-        "sub_tree_" +
-        std::to_string(reinterpret_cast<uintptr_t>(sub_tree.get())) + "_ptr";
-
-    auto& node = value[std::to_string(ID.Get())];
-    node["subtree"] = sub_tree_key;
-
-    auto& sub_tree_json_location = value["sub_trees"][sub_tree_key];
-
-    if (!value.contains(sub_tree_json_location)) {
-        sub_tree_json_location = sub_tree->serialize();
-    }
+    // IDs persist across loads and are unique within this parent tree.
+    // Readers already follow the stored key, including legacy pointer keys.
+    const auto id = std::to_string(ID.Get());
+    const auto key = "sub_tree_" + id;
+    value[id]["subtree"] = key;
+    value["sub_trees"][key] = sub_tree->serialize();
 }
 
 NodeSocket* NodeGroup::group_add_socket(

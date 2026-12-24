@@ -9,6 +9,7 @@
 #include <pxr/base/gf/vec3f.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -25,6 +26,7 @@
 #include "imgui.h"
 #include "imgui_stdlib.h"
 #include "imgui_internal.h"
+#include "nodes/core/graph_asset.hpp"
 #include "nodes/core/node_link.hpp"
 #include "nodes/core/node_tree.hpp"
 #include "nodes/core/socket.hpp"
@@ -287,55 +289,53 @@ void NodeWidget::initialize()
 
 std::vector<Node*> NodeWidget::create_node_menu(bool cursor)
 {
-    bool open_AddPopup = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootWindow) &&
-                         ImGui::IsKeyReleased(ImGuiKey_Tab);
-
-    auto& node_registry = tree_->get_descriptor()->node_registry;
-
-    std::vector<Node*> nodes = {};
-
-    static char input[32]{ "" };
-
-    ImGui::Text("Add Node");
+    ImGui::TextUnformatted("Add Node");
     ImGui::Separator();
     if (cursor)
         ImGui::SetKeyboardFocusHere();
-    ImGui::InputText("##input", input, sizeof(input));
-    std::string subs(input);
+    ImGui::InputTextWithHint("##input", "Name or ID", &palette_search);
+    ImGui::RadioButton("All", &palette_kind, 0);
+    ImGui::SameLine();
+    ImGui::RadioButton("Native", &palette_kind, 1);
+    ImGui::SameLine();
+    ImGui::RadioButton("RDA", &palette_kind, 2);
+    ImGui::Separator();
 
-    for (auto&& value : node_registry) {
-        auto name = value.second.ui_name;
+    auto normalize = [](std::string text) {
+        for (auto& c : text)
+            c = c == ' ' ? '_' : char(std::tolower(static_cast<unsigned char>(c)));
+        return text;
+    };
+    const auto query = normalize(palette_search);
+    bool found = false;
+    for (const auto& [id, type] : tree_->get_descriptor()->node_registry) {
+        // Empty display names keep diagnostic IDs loadable outside the menu.
+        if (type.INVISIBLE || type.ui_name.empty())
+            continue;
+        const bool asset = rda::is_asset(type);
+        if ((palette_kind == 1 && asset) || (palette_kind == 2 && !asset))
+            continue;
+        if (!query.empty() && normalize(type.ui_name).find(query) == std::string::npos &&
+            normalize(id).find(query) == std::string::npos)
+            continue;
 
-        auto id_name = value.second.id_name;
-        std::replace(subs.begin(), subs.end(), ' ', '_');
-
-        if (subs.size() > 0) {
-            ImGui::SetNextWindowSizeConstraints(
-                ImVec2(250.0f, 300.0f), ImVec2(-1.0f, 500.0f));
-
-            if (name.find(subs) != std::string::npos) {
-                if (ImGui::MenuItem(name.c_str()) ||
-                    (ImGui::IsItemFocused() &&
-                     ImGui::IsKeyPressed(ImGuiKey_Enter))) {
-                    nodes = add_node(id_name);
-                    memset(input, '\0', sizeof(input));
-                    ImGui::CloseCurrentPopup();
-                    break;
-                }
-            }
-        }
-        else {
-            ImGui::SetNextWindowSizeConstraints(
-                ImVec2(100, 10), ImVec2(-1, 300));
-
-            if (ImGui::MenuItem(name.c_str())) {
-                nodes = add_node(id_name);
-                break;
-            }
+        found = true;
+        // Versions may share a display label. Use the type ID for identity.
+        ImGui::PushID(id.c_str());
+        const auto detail = asset ? "RDA " + id.substr(id.rfind("::") + 2) : "";
+        const bool selected = ImGui::MenuItem(type.ui_name.c_str(), detail.c_str());
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+            ImGui::SetTooltip("%s", id.c_str());
+        ImGui::PopID();
+        if (selected) {
+            palette_search.clear();
+            ImGui::CloseCurrentPopup();
+            return add_node(id);
         }
     }
-
-    return nodes;
+    if (!found)
+        ImGui::TextDisabled("No matching nodes");
+    return {};
 }
 
 std::string NodeWidget::GetWindowUniqueName()

@@ -53,10 +53,16 @@ class NODES_CORE_API EagerNodeTreeExecutor : public NodeTreeExecutor {
     void prepare_tree(NodeTree* tree, Node* required_node = nullptr) override;
     void execute_tree(NodeTree* tree) override;
     void prepare_targets(NodeTree* tree, const std::set<Node*>& targets);
+    // Borrow only during synchronous child execution. The parent owns
+    // frame-specific resources and may replace its payload between calls.
+    void execute_child(EagerNodeTreeExecutor& child, NodeTree* tree);
     // Synchronous, read-only observation after each step, before its consumers.
     using StepObserver = std::function<void(Node*, bool, bool, double)>;
     virtual void execute_observed(NodeTree* tree, const StepObserver& observer);
     bool input_available(NodeSocket* input) const;
+    // An explicit node target exposes *all* its sockets to the caller.
+    // Otherwise only active consumers can observe an intermediate result.
+    bool output_requested(NodeSocket* output) const;
 
     entt::meta_any* FindPtr(NodeSocket* socket);
     void sync_node_from_external_storage(

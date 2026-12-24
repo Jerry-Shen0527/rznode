@@ -3,6 +3,8 @@
 #include <entt/meta/meta.hpp>
 
 #include "nodes/core/api.hpp"
+#include "nodes/core/graph_asset.hpp"
+#include "nodes/core/io/json.hpp"
 #include "nodes/core/node.hpp"
 #include "nodes/core/node_exec_eager.hpp"
 #include "nodes/core/node_link.hpp"
@@ -51,6 +53,41 @@ class NodeExecTest : public ::testing::Test {
     }
     std::unique_ptr<NodeTree> tree;
 };
+
+TEST_F(NodeExecTest, AssetReadsCurrentFrameWithStableInputs)
+{
+    struct RenderExecutor : EagerNodeTreeExecutor {
+        RenderExecutor() { frame_history = true; }
+    } executor;
+    auto registry = tree->get_descriptor();
+    NodeTypeInfo read("read_frame");
+    read.set_declare_function([](NodeDeclarationBuilder& b) {
+        b.add_input<int>("handle").default_val(7);
+        b.add_output<int>("result");
+    });
+    read.set_execution_function([](ExeParams p) {
+        auto& frame = p.get_global_payload<int&>();
+        p.set_output("result", p.get_input<int>("handle") + frame);
+        return true;
+    });
+    registry->register_node(read);
+    auto* source = tree->add_node("read_frame");
+    auto doc = rda::capture(*tree, { unsigned(source->ID.Get()) });
+    doc["manifest"]["system"] = "render";
+    doc["manifest"]["id"] = "tests::frame::1.0";
+    const auto type = rda::install(registry, doc);
+    auto* node = tree->add_node(type.c_str());
+    executor.prepare_tree(tree.get(), node);
+    for (int i : { 1, 7, 42 }) {
+        executor.get_global_payload<int&>() = i;
+        executor.execute_tree(tree.get());
+        entt::meta_any value;
+        executor.sync_node_to_external_storage(
+            node->get_output_socket("result"), value);
+        ASSERT_TRUE(value) << node->execution_failed;
+        EXPECT_EQ(value.cast<int>(), 7 + i);
+    }
+}
 
 TEST_F(NodeExecTest, NodeExecSimple)
 {

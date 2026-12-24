@@ -9,6 +9,7 @@
 #include "entt/meta/resolve.hpp"
 #include "nodes/core/api.h"
 #include "nodes/core/execution_batches.hpp"
+#include "nodes/core/graph_asset.hpp"
 #include "nodes/core/node_tree.hpp"
 #include "spdlog/spdlog.h"
 
@@ -125,6 +126,17 @@ ExeParams EagerNodeTreeExecutor::prepare_params(NodeTree* tree, Node* node)
                          ? static_cast<NodeGroup*>(node)->sub_tree.get()
                          : nullptr;
     return params;
+}
+
+bool EagerNodeTreeExecutor::output_requested(NodeSocket* output) const
+{
+    if (planned_targets.contains(output->node) ||
+        output->node->typeinfo->ALWAYS_REQUIRED)
+        return true;
+    for (auto* input : output->directly_linked_sockets)
+        if (index_cache.contains(input))
+            return true;
+    return false;
 }
 
 bool EagerNodeTreeExecutor::input_available(NodeSocket* input) const
@@ -512,7 +524,35 @@ bool EagerNodeTreeExecutor::supports_parallelism()
 
 void EagerNodeTreeExecutor::execute_tree(NodeTree* tree)
 {
+    rda::refresh(tree->get_descriptor());
     execute_observed(tree, {});
+}
+
+void EagerNodeTreeExecutor::execute_child(
+    EagerNodeTreeExecutor& child, NodeTree* tree)
+{
+    child.global_payload = global_payload.as_ref();
+    try {
+        // A render pass can overwrite the same GPU handle every frame.
+        // Reuse the plan, never the previous frame's values. Propagate this
+        // rule into nested children without sharing frame-history storage.
+        if (frame_history) {
+            child.frame_history = true;
+            for (auto* node : child.nodes_to_execute)
+                child.mark_node_dirty(node);
+            for (auto& output : child.output_states) {
+                output.value.reset();
+                output.valid = false;
+            }
+        }
+        // A child must see the same library snapshot as its parent.
+        child.execute_observed(tree, {});
+    }
+    catch (...) {
+        child.global_payload.reset();
+        throw;
+    }
+    child.global_payload.reset();
 }
 
 void EagerNodeTreeExecutor::execute_observed(

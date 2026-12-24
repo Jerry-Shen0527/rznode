@@ -5,6 +5,8 @@
 #include <fstream>
 #include <iostream>
 #include <nodes/core/io/json.hpp>
+#include <nodes/core/def/node_diff.hpp>
+#include <nodes/core/graph_asset.hpp>
 #include <stdexcept>
 #include <string>
 #ifdef _WIN32
@@ -199,7 +201,13 @@ bool NodeDynamicLoadingSystem::load_configuration(
                 new_node.PARALLEL_SAFE = parallel_safe && parallel_safe();
 
                 new_node.set_declare_function(node_declare);
-                new_node.set_execution_function(node_execution);
+                auto trace = library_map[key]->template getFunction<void(ScalarProgram&)>(
+                    "node_differentiable_" + func_name_str);
+                if (trace && node_execution)
+                    new_node.set_execution_function(
+                        DifferentiableExecution{ node_execution, trace });
+                else
+                    new_node.set_execution_function(node_execution);
 
                 descriptor->register_node(new_node);
             }
@@ -214,6 +222,22 @@ bool NodeDynamicLoadingSystem::load_configuration(
 
     load_libraries(j["nodes"], node_libraries, extension, false);
     load_libraries(j["conversions"], conversion_libraries, extension, true);
+
+    // Only scan for definitions after the native types for this domain exist.
+    auto system = config_file_path.stem().string();
+    if (system.ends_with("_nodes"))
+        system.resize(system.size() - 6);
+    auto scan = [&](const std::filesystem::path& directory) {
+        try {
+            rda::discover(descriptor, directory.string(), system);
+        }
+        catch (const std::exception& e) {
+            spdlog::error("Loading RDA library {}: {}", directory.string(), e.what());
+        }
+    };
+    scan(abs_path.parent_path() / "rda");
+    if (const auto* library = std::getenv("RZ_RDA_PATH"); library && *library)
+        scan(library);
 
     return true;
 }

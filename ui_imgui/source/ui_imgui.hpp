@@ -69,6 +69,8 @@ class NodeWidget : public NodeEditorWidgetBase {
 
     ImVec2 newNodePostion;
     bool location_remembered = false;
+    std::string palette_search;
+    int palette_kind = 0;
     std::shared_ptr<NodeSystem> system_;
 
     std::string widget_name;

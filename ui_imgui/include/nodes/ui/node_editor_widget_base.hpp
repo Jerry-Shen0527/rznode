@@ -46,6 +46,13 @@ class NODES_UI_IMGUI_API NodeEditorWidgetBase : public IWidget {
     // guaranteed to be usable from outside this class.
     std::function<void()> nodes_drawn_hook;
 
+    // Commands for the context menu and hosts embedding the graph editor.
+    // Begin inside the source canvas so node positions are available.
+    void begin_asset_draft(const std::vector<NodeId>& selection);
+    NodeTree* asset_draft_tree() const;
+    void show_asset_designer();
+    void discard_asset_draft();
+
    protected:
     virtual void initialize()
     {
@@ -102,6 +109,9 @@ class NODES_UI_IMGUI_API NodeEditorWidgetBase : public IWidget {
     std::unique_ptr<NodeSystemStorage> storage_;
 
    private:
+    struct AssetDraft;
+    std::unique_ptr<AssetDraft> asset_draft_;
+    uint64_t asset_generation_ = 0;
     bool restore_graph_ = false;
     bool pending_graph_save_ = false;
     std::shared_ptr<NodeGraphExecution> execution_;

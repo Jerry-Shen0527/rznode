@@ -10,6 +10,7 @@
 #include <unordered_set>
 
 #include "nodes/core/io/json.hpp"
+#include "nodes/core/graph_asset.hpp"
 #include "nodes/core/node.hpp"
 #include "nodes/core/node_link.hpp"
 
@@ -235,7 +236,6 @@ NodeTree& NodeTree::operator=(const NodeTree& other)
     if (this == &other) {
         return *this;
     }
-    clear();
     deserialize(other.serialize());
     return *this;
 }
@@ -1407,6 +1407,30 @@ void NodeTree::deserialize(const std::string& str)
     nlohmann::json value;
     std::istringstream in(str);
     in >> value;
+    // Group bodies are serialized strings. Resolve the entire hierarchy
+    // before clearing the open graph, including unsaved links and defaults.
+    auto preflight = [&](auto& self, const nlohmann::json& doc) -> void {
+        if (!doc.contains("nodes_info"))
+            return;
+        const auto& nodes = doc.at("nodes_info");
+        for (const auto& entry : nodes) {
+            if (!entry.contains("id_name"))
+                continue;
+            const auto name = entry.at("id_name").get<std::string>();
+            if (name.find("::") != std::string::npos &&
+                !descriptor_->get_node_type(name)) {
+                rda::refresh(descriptor_, true);
+                if (!descriptor_->get_node_type(name))
+                    throw std::runtime_error("Missing versioned node type: " + name);
+            }
+            if (entry.contains("subtree")) {
+                const auto key = entry.at("subtree").get<std::string>();
+                const auto& body = nodes.at("sub_trees").at(key);
+                self(self, nlohmann::json::parse(body.get_ref<const std::string&>()));
+            }
+        }
+    };
+    preflight(preflight, value);
     clear();
 
     // To avoid reuse of ID, push up the ID in the beginning

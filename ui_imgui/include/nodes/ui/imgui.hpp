@@ -9,6 +9,7 @@ class Stage;
 
 class NodeSystem;
 class NodeTree;
+struct Node;
 
 // Optional owner for graphs evaluated together outside this widget.
 // The host draws its controls above the canvas, then syncs the restored
@@ -18,6 +19,8 @@ struct NodeGraphExecution {
     virtual bool draw_header() = 0;  // true when the host owns this frame
     virtual void sync_nodes(NodeTree& tree) = 0;
     virtual void request_run() = 0;
+    // Return true when the host has edited serialized node settings.
+    virtual bool draw_node_menu(NodeTree&, Node&) { return false; }
 };
 
 struct NODES_UI_IMGUI_API NodeSystemStorage {

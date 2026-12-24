@@ -1,10 +1,12 @@
 #include <nanobind/nanobind.h>
+#include <nanobind/stl/map.h>
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
 #include "entt/meta/meta.hpp"
 #include "nodes/core/node.hpp"
+#include "nodes/core/def/node_diff.hpp"
 #include "nodes/core/node_exec_eager.hpp"
 #include "nodes/core/node_tree.hpp"
 #include "nodes/system/node_system.hpp"
@@ -25,6 +27,24 @@ NB_MODULE(nodes_system_py, m)
 {
     // Import nodes_core_py for NodeTree and other base types
     nb::module_::import_("nodes_core_py");
+
+    m.def("differentiable_function", [](const Node& node) -> nb::object {
+        const auto* rule =
+            node.typeinfo->node_execute.target<DifferentiableExecution>();
+        if (!rule)
+            return nb::none();
+        ScalarProgram program;
+        rule->trace(program);
+        auto instructions = [](const auto& trace) {
+            nb::list code;
+            for (const auto& i : trace)
+                code.append(nb::make_tuple(i.op, i.a, i.b, i.socket));
+            return code;
+        };
+        return nb::make_tuple(
+            program.output, instructions(program.code), program.result,
+            instructions(program.reverse), program.gradients);
+    });
 
     // NodeTreeExecutor
     nb::class_<NodeTreeExecutor>(m, "NodeTreeExecutor")
