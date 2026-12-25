@@ -24,7 +24,7 @@ RUZINO_NAMESPACE_OPEN_SCOPE
 // cpu_ms, so a fast graph also shows *why* it was fast. Geometry nodes mostly
 // run on the CPU; GPU/CUDA-submitting nodes report only their submit-side
 // cost here (unlike the render-graph NodeProfiler, which additionally
-// attributes GPU drain via EventQuery — see hd_RUZINO/node_profiler.hpp).
+// attributes GPU drain via EventQuery — see renderer/node_profiler.hpp).
 struct NodeTimingSample {
     std::string node;
     double cpu_ms = 0.0;
