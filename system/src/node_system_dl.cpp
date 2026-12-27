@@ -1,4 +1,5 @@
 #include "nodes/system/node_system_dl.hpp"
+#include "nodes/system/node_palette.hpp"
 
 #include <spdlog/spdlog.h>
 
@@ -59,9 +60,23 @@ NodeDynamicLoadingSystem::node_tree_descriptor()
     return descriptor;
 }
 
+namespace {
+// Keep the optional data with this registry, without changing plugin ABI.
+struct DynamicDescriptor final : NodeTreeDescriptor {
+    NodePalette palette;
+};
+}  // namespace
+
+const NodePalette& node_palette(const NodeTreeDescriptor& descriptor)
+{
+    static const NodePalette empty;
+    const auto* dynamic = dynamic_cast<const DynamicDescriptor*>(&descriptor);
+    return dynamic ? dynamic->palette : empty;
+}
+
 NodeDynamicLoadingSystem::NodeDynamicLoadingSystem()
 {
-    descriptor = std::make_shared<NodeTreeDescriptor>();
+    descriptor = std::make_shared<DynamicDescriptor>();
 }
 
 NodeDynamicLoadingSystem::~NodeDynamicLoadingSystem()
@@ -222,6 +237,17 @@ bool NodeDynamicLoadingSystem::load_configuration(
 
     load_libraries(j["nodes"], node_libraries, extension, false);
     load_libraries(j["conversions"], conversion_libraries, extension, true);
+
+    if (j.contains("palette")) {
+        auto& palette = static_cast<DynamicDescriptor&>(*descriptor).palette;
+        for (const auto& entry : j["palette"]) {
+            palette.emplace(
+                entry.at("id").get<std::string>(),
+                NodePresentation{ entry.at("category"), entry.at("label"),
+                                  entry.at("summary"), entry.value("detail", ""),
+                                  entry.value("hidden", false), palette.size() });
+        }
+    }
 
     // Only scan for definitions after the native types for this domain exist.
     auto system = config_file_path.stem().string();

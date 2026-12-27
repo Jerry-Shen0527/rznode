@@ -287,12 +287,92 @@ void NodeWidget::initialize()
     initialize_editor(true);
 }
 
+// Use presentation labels only for default titles. A saved custom title
+// belongs to the user, even when the renderer changes its palette.
+std::string node_display_name(
+    const NodeTypeInfo& type,
+    const NodePalette& palette)
+{
+    if (const auto it = palette.find(type.id_name); it != palette.end())
+        return it->second.label;
+    if (palette.empty() ||
+        (!type.ui_name.empty() && type.ui_name != type.id_name))
+        return type.ui_name;
+
+    // An extension without a node_ui_name export falls back to its function ID.
+    std::string label = type.id_name;
+    bool initial = true;
+    for (char& c : label) {
+        if (c == '_')
+            c = ' ';
+        if (initial)
+            c = char(std::toupper(static_cast<unsigned char>(c)));
+        initial = c == ' ';
+    }
+    return label;
+}
+
+void show_node_help(const NodePresentation& entry, const std::string& id)
+{
+    // Native tooltips stay inside the viewport and do not take focus or
+    // participate in pin hit-testing. Always draw outside canvas transforms.
+    const float em = ImGui::GetFontSize();
+    const auto* viewport = ImGui::GetWindowViewport();
+    const float width = std::min(22.f * em, viewport->WorkSize.x * .85f);
+    // Leave the remaining menu choices visible when there's room beside
+    // the popup. At the screen edges let ImGui choose the safest direction.
+    if (ImGui::GetCurrentWindow()->Flags & ImGuiWindowFlags_Popup) {
+        const float x =
+            ImGui::GetWindowPos().x + ImGui::GetWindowWidth() + .5f * em;
+        const float y = ImGui::GetItemRectMin().y;
+        const auto end = viewport->WorkPos + viewport->WorkSize;
+        if (x + width + 2.f * em < end.x && y + 14.f * em < end.y)
+            ImGui::SetNextWindowPos(ImVec2(x, y));
+    }
+    ImGui::PushStyleVar(
+        ImGuiStyleVar_WindowPadding, ImVec2(.85f * em, .7f * em));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(.5f * em, .38f * em));
+    if (ImGui::BeginTooltip()) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.25f);
+        ImGui::PushStyleColor(
+            ImGuiCol_Text,
+            ImLerp(
+                ImGui::GetStyleColorVec4(ImGuiCol_Text),
+                ImGui::GetStyleColorVec4(ImGuiCol_CheckMark),
+                .55f));
+        ImGui::TextUnformatted(entry.label.c_str());
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+        ImGui::Separator();
+        ImGui::TextUnformatted(entry.summary.c_str());
+        if (!entry.detail.empty()) {
+            ImGui::PushStyleColor(
+                ImGuiCol_Text,
+                ImLerp(
+                    ImGui::GetStyleColorVec4(ImGuiCol_Text),
+                    ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled),
+                    .4f));
+            ImGui::TextUnformatted(entry.detail.c_str());
+            ImGui::PopStyleColor();
+        }
+        ImGui::TextDisabled("%s  /  %s", entry.category.c_str(), id.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+    ImGui::PopStyleVar(2);
+}
+
 std::vector<Node*> NodeWidget::create_node_menu(bool cursor)
 {
+    const auto descriptor = tree_->get_descriptor();
+    const auto& palette = node_palette(*descriptor);
     ImGui::TextUnformatted("Add Node");
     ImGui::Separator();
     if (cursor)
         ImGui::SetKeyboardFocusHere();
+    if (!palette.empty())
+        ImGui::SetNextItemWidth(17.f * ImGui::GetFontSize());
     ImGui::InputTextWithHint("##input", "Name or ID", &palette_search);
     ImGui::RadioButton("All", &palette_kind, 0);
     ImGui::SameLine();
@@ -303,39 +383,111 @@ std::vector<Node*> NodeWidget::create_node_menu(bool cursor)
 
     auto normalize = [](std::string text) {
         for (auto& c : text)
-            c = c == ' ' ? '_' : char(std::tolower(static_cast<unsigned char>(c)));
+            c = c == ' ' ? '_'
+                         : char(std::tolower(static_cast<unsigned char>(c)));
         return text;
     };
     const auto query = normalize(palette_search);
-    bool found = false;
-    for (const auto& [id, type] : tree_->get_descriptor()->node_registry) {
-        // Empty display names keep diagnostic IDs loadable outside the menu.
+    auto matches_query = [&](const std::string& text) {
+        const auto key = normalize(text);
+        // For short abbreviations require a word boundary (e.g. PT vs depth).
+        for (auto pos = key.find(query); pos != std::string::npos;
+             pos = key.find(query, pos + 1)) {
+            if (palette.empty() || query.size() != 2 || !pos ||
+                !std::isalnum(static_cast<unsigned char>(key[pos - 1])))
+                return true;
+        }
+        return false;
+    };
+    struct Candidate {
+        const NodeTypeInfo* type;
+        const NodePresentation* help;
+        std::string label;
+        bool asset;
+    };
+    std::vector<Candidate> matches;
+    for (const auto& [id, type] : descriptor->node_registry) {
         if (type.INVISIBLE || type.ui_name.empty())
+            continue;
+        const auto it = palette.find(id);
+        const auto* help = it == palette.end() ? nullptr : &it->second;
+        if (help && help->hidden)
             continue;
         const bool asset = rda::is_asset(type);
         if ((palette_kind == 1 && asset) || (palette_kind == 2 && !asset))
             continue;
-        if (!query.empty() && normalize(type.ui_name).find(query) == std::string::npos &&
-            normalize(id).find(query) == std::string::npos)
+        auto label = node_display_name(type, palette);
+        if (!query.empty() && !matches_query(label) &&
+            !matches_query(type.ui_name) && !matches_query(id) &&
+            !(help && matches_query(help->category)))
             continue;
+        matches.push_back({ &type, help, std::move(label), asset });
+    }
 
-        found = true;
-        // Versions may share a display label. Use the type ID for identity.
+    std::string selected;
+    auto item = [&](const Candidate& match) {
+        const auto& id = match.type->id_name;
         ImGui::PushID(id.c_str());
-        const auto detail = asset ? "RDA " + id.substr(id.rfind("::") + 2) : "";
-        const bool selected = ImGui::MenuItem(type.ui_name.c_str(), detail.c_str());
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+        const auto detail = match.asset ? "RDA " + id.substr(id.rfind("::") + 2)
+                            : match.help && !query.empty()
+                                ? match.help->category
+                                : "";
+        if (ImGui::MenuItem(match.label.c_str(), detail.c_str()))
+            selected = id;
+        if (match.help) {
+            if (!ImGui::IsAnyMouseDown() &&
+                ImGui::IsItemHovered(
+                    ImGuiHoveredFlags_DelayNormal |
+                    ImGuiHoveredFlags_NoSharedDelay))
+                show_node_help(*match.help, id);
+        }
+        else if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
             ImGui::SetTooltip("%s", id.c_str());
         ImGui::PopID();
-        if (selected) {
-            palette_search.clear();
-            ImGui::CloseCurrentPopup();
-            return add_node(id);
+    };
+
+    if (!palette.empty()) {
+        std::stable_sort(
+            matches.begin(), matches.end(), [](const auto& a, const auto& b) {
+                return a.help && (!b.help || a.help->order < b.help->order);
+            });
+        // A pasted ID wins over a partial label match, even if a different
+        // pass appears earlier in the workflow.
+        if (!query.empty())
+            std::stable_partition(
+                matches.begin(), matches.end(), [&](const auto& m) {
+                    return normalize(m.type->id_name) == query;
+                });
+    }
+    if (matches.empty())
+        ImGui::TextDisabled("No matching nodes");
+    else if (palette.empty() || !query.empty() || palette_kind == 2) {
+        for (const auto& match : matches)
+            item(match);
+    }
+    else {
+        // Browse in workflow order, but keep search and the RDA filter flat.
+        auto category = [](const Candidate& m) -> std::string_view {
+            return m.help ? m.help->category.c_str() : "Other";
+        };
+        for (size_t first = 0; first < matches.size();) {
+            size_t end = first + 1;
+            while (end < matches.size() &&
+                   category(matches[first]) == category(matches[end]))
+                ++end;
+            if (ImGui::BeginMenu(category(matches[first]).data())) {
+                for (size_t i = first; i < end; ++i)
+                    item(matches[i]);
+                ImGui::EndMenu();
+            }
+            first = end;
         }
     }
-    if (!found)
-        ImGui::TextDisabled("No matching nodes");
-    return {};
+    if (selected.empty())
+        return {};
+    palette_search.clear();
+    ImGui::CloseCurrentPopup();
+    return add_node(selected);
 }
 
 std::string NodeWidget::GetWindowUniqueName()

@@ -2,7 +2,7 @@ include(CMakeParseArguments)
 
 function(GEN_NODES_JSON TARGET_NAME)
     set(options)
-    set(oneValueArgs OUTPUT_JSON USERNAME)
+    set(oneValueArgs OUTPUT_JSON USERNAME PALETTE)
     set(multiValueArgs NODES_DIRS NODES_FILES CONVERSIONS_DIRS CONVERSIONS_FILES MANIFEST_DEPENDS)
     cmake_parse_arguments(GEN_NODES_JSON "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
 
@@ -38,6 +38,11 @@ function(GEN_NODES_JSON TARGET_NAME)
     # Construct the command to call the Python script
     # Pass lists directly to CMake so they expand properly as multiple arguments
     set(COMMAND_ARGS ${Python3_EXECUTABLE} ${RZNODES_DIR}/cmake/nodes_json.py)
+    if(GEN_NODES_JSON_PALETTE)
+        get_filename_component(palette "${GEN_NODES_JSON_PALETTE}" ABSOLUTE)
+        list(APPEND COMMAND_ARGS --palette "${palette}")
+        list(APPEND GEN_NODES_JSON_MANIFEST_DEPENDS "${palette}")
+    endif()
 
     if(ABS_NODES_DIRS)
         list(APPEND COMMAND_ARGS --nodes-dir)
@@ -86,7 +91,7 @@ function(GEN_NODES_JSON TARGET_NAME)
 endfunction()
 
 function(add_nodes)
-    cmake_parse_arguments(ARG "" "TARGET_NAME;JSON_DIR;PCH" "NO_PCH;SRC_DIRS;SRC_FILES;CONVERSION_DIRS;CONVERSION_FILES;DEP_LIBS;COMPILE_DEFS;COMPILE_OPTIONS;EXTRA_INCLUDE_DIRS" ${ARGN})
+    cmake_parse_arguments(ARG "" "TARGET_NAME;JSON_DIR;PCH;PALETTE" "NO_PCH;SRC_DIRS;SRC_FILES;CONVERSION_DIRS;CONVERSION_FILES;DEP_LIBS;COMPILE_DEFS;COMPILE_OPTIONS;EXTRA_INCLUDE_DIRS" ${ARGN})
 
     if(NOT ARG_TARGET_NAME)
         message(FATAL_ERROR "add_nodes: TARGET_NAME not specified")
@@ -179,6 +184,7 @@ function(add_nodes)
     endif()
 
     GEN_NODES_JSON(${ARG_TARGET_NAME}_json_target
+        PALETTE ${ARG_PALETTE}
         MANIFEST_DEPENDS ${ARG_SRC_FILES_IN_DIRS} ${ARG_CONVERSION_IN_DIRS}
         NODES_DIRS ${ARG_SRC_DIRS}
         NODES_FILES ${ARG_SRC_FILES}

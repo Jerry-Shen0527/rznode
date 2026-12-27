@@ -90,6 +90,7 @@ def main():
     )
     parser.add_argument("--username", type=str, help="Username suffix", default="")
     parser.add_argument("--output", type=str, help="Path to the output JSON file")
+    parser.add_argument("--palette", help="Optional ordered editor categories and node help")
     args = parser.parse_args()
 
     result = {}
@@ -120,6 +121,19 @@ def main():
         }
     else:
         result["conversions"] = {}
+
+    if args.palette:
+        with open(args.palette, encoding="utf-8") as f:
+            groups = json.load(f)
+        # Ship help with the registry, including in installed SDKs. Only
+        # built-ins and assets may come from outside this build's DLL list.
+        enabled = {name for names in result["nodes"].values() for name in names}
+        palette = result["palette"] = []
+        for group in groups:
+            for name, entry in group["nodes"].items():
+                if name in enabled or entry.get("external"):
+                    palette.append(dict(entry, id=name, category=group["category"],
+                                        hidden=group.get("hidden", False)))
 
     os.makedirs(os.path.dirname(args.output), exist_ok=True)
     with open(args.output, "w", encoding="utf-8") as json_file:

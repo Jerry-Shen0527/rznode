@@ -137,6 +137,7 @@ bool NodeEditorWidgetBase::Begin()
 }
 bool NodeEditorWidgetBase::BuildUI()
 {
+    const auto& palette = node_palette(*tree_->get_descriptor());
     const auto generation = rda::refresh(tree_->get_descriptor());
     if (asset_generation_ != generation) {
         if (asset_generation_ && rda::generation(*tree_) > asset_generation_)
@@ -189,7 +190,13 @@ bool NodeEditorWidgetBase::BuildUI()
                 }
                 builder.Header(color);
                 ImGui::Spring(0);
-                CanvasTextUnformatted(node->ui_name.c_str());
+                const auto& type = *node->typeinfo;
+                if (!palette.empty() && (node->ui_name == type.ui_name ||
+                                         node->ui_name == type.id_name ||
+                                         node->ui_name.empty()))
+                    CanvasTextUnformatted(node_display_name(type, palette).c_str());
+                else
+                    CanvasTextUnformatted(node->ui_name.c_str());
                 if (!node->execution_failed.empty()) {
                     ImGui::Spring(0);
                     CanvasTextUnformatted("!");
@@ -655,6 +662,34 @@ bool NodeEditorWidgetBase::BuildUI()
     if (external && tree_->topology_revision() != initial_revision)
         pending_graph_save_ = true;
     ed::End();
+    // The editor resolves the frontmost node and its pins in End(). Use
+    // window-local state so switching canvases never inherits a hover delay.
+    if (!palette.empty() && hovered_execution_error.empty() &&
+        ed::GetHoveredNode() && !ed::GetHoveredPin() && !ed::GetHoveredLink() &&
+        !newLinkPin && !createNewNode && !ImGui::IsAnyMouseDown() &&
+        !ImGui::IsAnyItemActive() && ImGui::IsWindowHovered() &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+        const auto id = ed::GetHoveredNode();
+        auto* state = ImGui::GetStateStorage();
+        const auto last = ImGui::GetID("##help_frame");
+        const auto target = ImGui::GetID("##help_node");
+        const auto since = ImGui::GetID("##help_start");
+        const int frame = ImGui::GetFrameCount();
+        const float now = float(ImGui::GetTime());
+        if (state->GetInt(last, -1) != frame - 1 ||
+            state->GetVoidPtr(target) != id.AsPointer()) {
+            state->SetVoidPtr(target, id.AsPointer());
+            state->SetFloat(since, now);
+        }
+        state->SetInt(last, frame);
+        if (now - state->GetFloat(since) >= ImGui::GetStyle().HoverDelayNormal) {
+            if (auto* node = tree_->find_node(id)) {
+                const auto it = palette.find(node->typeinfo->id_name);
+                if (it != palette.end())
+                    show_node_help(it->second, it->first);
+            }
+        }
+    }
     // A socket or link edit can leave the layout unchanged. Flush it before
     // the host's next tick even if the layout callback did not fire.
     if (pending_graph_save_) {

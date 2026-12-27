@@ -13,6 +13,7 @@
 #include "nodes/core/node_tree.hpp"
 #include "nodes/core/socket.hpp"
 #include "nodes/system/node_system.hpp"
+#include "nodes/system/node_palette.hpp"
 #include "nodes/ui/imgui.hpp"
 #include "nodes/ui/node_editor_widget_base.hpp"
 
@@ -21,6 +22,9 @@ namespace ed = ax::NodeEditor;
 namespace util = ax::NodeEditor::Utilities;
 using namespace ax;
 using ax::Widgets::IconType;
+
+std::string node_display_name(const NodeTypeInfo& type, const NodePalette& palette);
+void show_node_help(const NodePresentation& entry, const std::string& id);
 
 struct NodeIdLess {
     bool operator()(const NodeId& lhs, const NodeId& rhs) const
